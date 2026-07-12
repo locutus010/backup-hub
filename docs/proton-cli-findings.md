@@ -1,0 +1,78 @@
+# Proton Drive CLI — Befunde
+
+Quelle: reale `--help`-Ausgaben des offiziellen `proton-drive`-Binaries (Version `0.4.6+21156f23`,
+Drive SDK `js@0.17.3+21156f23`), heruntergeladen von
+`https://proton.me/download/drive/cli/0.4.6/linux-x64/proton-drive` (verlinkt von
+`https://proton.me/download/drive/cli/index.html`, erreichbar über den offiziellen Download-Hub
+https://proton.me/drive/download). Zusätzliche Kontextinfos aus
+https://proton.me/blog/proton-drive-cli und https://proton.me/support/drive-cli.
+
+Es wurde **keine Anmeldung durchgeführt** (kein `auth login` ausgeführt). Ein Listing-Aufruf ohne
+Session wurde bewusst genutzt, um das Fehlerverhalten bei fehlender Authentifizierung zu
+beobachten (`filesystem list / --json` → `You need to login first`, Exit-Code 1) — das ist keine
+Login-Operation, sondern zeigt nur den Fehlerpfad.
+
+## Installation
+
+```
+mkdir -p ~/.local/bin
+curl -sL -A "Mozilla/5.0" \
+  "https://proton.me/download/drive/cli/0.4.6/linux-x64/proton-drive" \
+  -o ~/.local/bin/proton-drive
+chmod +x ~/.local/bin/proton-drive
+proton-drive version
+# → Proton Drive CLI cli-drive@0.4.6+21156f23
+#   Proton Drive SDK js@0.17.3+21156f23
+```
+
+Der Download ist ein einzelnes statisch wirkendes ELF-Binary (~112 MB, x86-64, dynamically
+linked), kein Paketmanager (apt/snap/brew) nötig. Für arm64 existiert ein analoger Pfad
+`.../0.4.6/linux-arm64/proton-drive`; Windows/macOS-Varianten ebenfalls vorhanden (aus
+`index.html` extrahiert, nicht getestet).
+
+## Befunde-Tabelle
+
+| Frage | Befund / Annahme | Status |
+|---|---|---|
+| Binary installiert, Version? | Ja, installiert nach `~/.local/bin/proton-drive`. `proton-drive version` → `Proton Drive CLI cli-drive@0.4.6+21156f23`, `Proton Drive SDK js@0.17.3+21156f23`. Download-URL: `https://proton.me/download/drive/cli/0.4.6/linux-x64/proton-drive`. | bestätigt |
+| Listing-Befehl + JSON-Felder? | Befund (Syntax): `filesystem list [-t TYPE] path`, global `-j\|--json` für maschinenlesbare Ausgabe (aus Haupt-Help). `-t/--type` filtert nach `file\|folder\|album\|photo`. Root ist `/my-files`, `/` listet Top-Level-Sektionen (`/my-files`, `/devices`, `/shared-with-me`). Konkrete JSON-Feldnamen (z.B. `name`/`path`/`type`/`size`) sind NICHT verifiziert, da ein echter Listing-Aufruf eine aktive Session erfordert (unser Testaufruf ohne Login scheiterte erwartungsgemäß mit `You need to login first`). Annahme bleibt: `[{"name","path","type","size"}]`. | teilweise bestätigt (Syntax ja, JSON-Schema offen) |
+| Upload-Syntax + Conflict-Werte? | Bestätigt: `filesystem upload [-c STRATEGY] [-f STRATEGY] [-d STRATEGY] [-t] localPath... parentPath`. `-c/--conflict-strategy` gilt für Dateien+Ordner, `-f/--file-conflict-strategy` nur Dateien, `-d/--folder-conflict-strategy` nur Ordner. **Werte: `merge`, `keep-both`, `replace`, `skip`** (nicht `overwrite`!). `-t/--skip-thumbnails` optional. Ohne Strategie-Flag fragt die CLI interaktiv nach — für den nicht-interaktiven Wrapper MUSS immer ein `-c/--conflict-strategy`-Wert gesetzt werden. Zielpfad ist `parentPath` (Ordner), nicht Datei. | bestätigt |
+| Legt Upload Zielordner automatisch an? | Nicht direkt in der Help-Ausgabe dokumentiert. Annahme: ja, analog zu anderen Cloud-Sync-CLIs (Proton Drive erstellt fehlende Zwischenordner beim Upload automatisch) — nicht verifiziert, da dafür ein echter Upload mit Login nötig wäre. | offen (Annahme beibehalten) |
+| Download-Syntax? | Bestätigt: `filesystem download [-c STRATEGY] [-f STRATEGY] [-d STRATEGY] path... localFolder`. Gleiche Conflict-Strategy-Werte wie Upload für `-c`/`-d`; `-f/--file-conflict-strategy` bei Download nur `keep-both\|replace\|skip` (kein `merge`, macht bei Dateien auch keinen Sinn). Proton Docs/Sheets werden beim Download übersprungen (Hinweis in Help-Text). | bestätigt |
+| Serverseitiges move/rename vorhanden? | Bestätigt: `filesystem move sourcePath... targetParentPath` existiert als eigenes Kommando ("Moves files and folders. You can move across My files and devices."). Zusätzlich `filesystem rename path newName` als separates Kommando für reines Umbenennen. Beide sind serverseitig (kein lokaler Download+Reupload nötig). Engine-Fallback aus dem Spec ist damit nicht erforderlich. | bestätigt |
+| Löschen/Trash-Syntax? | Abweichung von der Annahme: Es gibt **kein Top-Level-Kommando `trash <pfad>`**, sondern `filesystem trash path...` (in den Papierkorb verschieben, nicht permanent). Permanentes Löschen separat: `filesystem delete path...` löscht nur bereits im Papierkorb befindliche Elemente ("Permanently deletes trashed items only"). Zusätzlich `filesystem restore path...` und `filesystem empty-trash`. | bestätigt (Syntax abweichend von Annahme — siehe unten) |
+| Session-Prüfung? | Bestätigt: `filesystem list / --json` ohne aktive Session liefert `You need to login first` (stderr, rot eingefärbt) und Exit-Code 1. Damit ist die im Spec angenommene Fehlererkennung per Auth-Fehlertext realistisch umsetzbar. | bestätigt |
+| Login-Befehl? | Bestätigt: `auth login` — "Opens a browser to sign in (you can use different device to sign in). Keep the terminal open until authentication completes." Kein Passwort-Prompt im Terminal; Session wird über OS-Credential-Store (libsecret unter Linux, lt. Blogpost) persistiert. Zusätzlich existiert `auth logout`. | bestätigt |
+
+## Wichtige Abweichungen von den Spec-Annahmen (für Task 6 relevant)
+
+1. **Kein Top-Level `trash`-Kommando.** Es muss `filesystem trash <pfad>...` heißen (Subcommand
+   unter `filesystem`, nicht eigenständig). Ebenso ist `filesystem delete` (permanent, nur für
+   bereits getrashte Items) von `filesystem trash` (in Papierkorb verschieben) zu unterscheiden.
+2. **Conflict-Strategy-Werte:** `merge`, `keep-both`, `replace`, `skip` — passt zur Spec-Annahme
+   `replace`, aber `merge`/`keep-both` sind zusätzliche Optionen, die der Wrapper ggf. nicht
+   braucht, aber kennen sollte (Default-Verhalten ohne Flag ist ein interaktiver Prompt, den der
+   Wrapper unbedingt vermeiden muss, indem er `-c` immer explizit setzt).
+3. **`--help` ist kein eigenständiges Argument für Gruppen-Kommandos.** `proton-drive filesystem
+   --help`, `proton-drive auth --help` und `proton-drive trash --help` scheitern mit
+   `Command not found: ... --help` und fallen auf die allgemeine Usage zurück. Hilfetext gibt es
+   nur für vollständige Kommandos (`proton-drive filesystem upload --help`,
+   `proton-drive auth login --help` usw.). Für Task 6 heißt das: Der Wrapper darf sich nicht auf
+   `--help`-Introspektion von Gruppen verlassen, nur auf konkrete Subcommands.
+4. **Root-Pfad ist `/my-files`**, nicht `/`. `/` listet nur die Top-Level-Sektionen
+   (`/my-files`, `/devices`, `/shared-with-me`). Task 6 sollte Backup-Zielpfade konsequent unter
+   `/my-files/...` konstruieren.
+5. **Separates `filesystem rename`** existiert zusätzlich zu `filesystem move` — für reines
+   Umbenennen ohne Ordnerwechsel ggf. die günstigere Wahl.
+
+## Offene Punkte (nicht verifizierbar ohne Login)
+
+- Exakte JSON-Feldnamen/-Struktur von `filesystem list --json` (Schema).
+- Ob `filesystem upload` fehlende Zielordner automatisch anlegt.
+- Exakter JSON-Struktur von Fehlermeldungen (ob `--json` auch Fehler strukturiert ausgibt oder nur
+  Klartext auf stderr, wie im ungetesteten Fall oben).
+- Verhalten von `filesystem move`/`filesystem trash` bei JSON-Output (Rückgabewerte).
+
+Diese Punkte erfordern einen echten Proton-Account mit aktiver Session und sind bewusst nicht im
+Rahmen dieser Aufgabe verifiziert worden (Vorgabe: keine Login-Operationen). Task 6 sollte beim
+ersten echten Login-Testlauf gegen einen Test-Account diese Punkte nachverifizieren.
