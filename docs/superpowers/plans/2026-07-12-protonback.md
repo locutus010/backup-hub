@@ -188,7 +188,8 @@ def isolated_dirs(tmp_path, monkeypatch):
 
 def test_defaults_when_no_file_exists():
     cfg = config.load()
-    assert cfg.remote_root == "/backup/nas"
+    assert cfg.remote_root == "/my-files/backup/nas"
+    assert cfg.archive_root == "/my-files/backup/archive"
     assert cfg.archive_keep_days == 90
     assert cfg.sources == []
 
@@ -270,8 +271,9 @@ class Source:
 
 @dataclass
 class Config:
-    remote_root: str = "/backup/nas"
-    archive_root: str = "/backup/archive"
+    # Reale Proton-Drive-Wurzel ist /my-files (siehe docs/proton-cli-findings.md)
+    remote_root: str = "/my-files/backup/nas"
+    archive_root: str = "/my-files/backup/archive"
     archive_keep_days: int = 90
     schedule: str = "*-*-* 03:00:00"
     sources: list[Source] = field(default_factory=list)
@@ -812,8 +814,8 @@ def main():
         dest = norm(args[3]) + "/" + src.rsplit("/", 1)[1]
         state["files"][dest] = state["files"].pop(src)
         save(state)
-    elif args[:1] == ["trash"]:
-        target = norm(args[1])
+    elif args[:2] == ["filesystem", "trash"]:
+        target = norm(args[2])
         matches = [p for p in state["files"]
                    if p == target or p.startswith(target + "/")]
         if not matches:
@@ -969,7 +971,7 @@ class NotFoundError(ProtonError):
     pass
 
 
-AUTH_HINTS = ("not logged in", "unauthorized", "authentication", "session expired")
+AUTH_HINTS = ("not logged in", "need to login", "unauthorized", "authentication", "session expired")
 
 
 @dataclass
@@ -1045,7 +1047,7 @@ class ProtonClient:
         self._run(["filesystem", "move", remote_path, remote_dir])
 
     def delete(self, remote_path: str) -> None:
-        self._run(["trash", remote_path])
+        self._run(["filesystem", "trash", remote_path])
 ```
 
 - [ ] **Step 5: Tests laufen lassen — müssen bestehen**
@@ -1125,7 +1127,11 @@ def setup(tmp_path, remote):
     (src_dir / "a.txt").write_text("hallo")
     (src_dir / "sub").mkdir()
     (src_dir / "sub" / "b.txt").write_text("welt")
-    cfg = Config(sources=[Source("docs", str(src_dir), "docs", require_mount=False)])
+    cfg = Config(
+        remote_root="/backup/nas",
+        archive_root="/backup/archive",
+        sources=[Source("docs", str(src_dir), "docs", require_mount=False)],
+    )
     db = Database(tmp_path / "index.sqlite")
     client = ProtonClient(binary=FAKE)
     return cfg, db, client, src_dir
@@ -1519,7 +1525,11 @@ def env(tmp_path, monkeypatch):
 def write_config(tmp_path, src_dir):
     from protonback import config
     from protonback.config import Config, Source
-    cfg = Config(sources=[Source("docs", str(src_dir), "docs", require_mount=False)])
+    cfg = Config(
+        remote_root="/backup/nas",
+        archive_root="/backup/archive",
+        sources=[Source("docs", str(src_dir), "docs", require_mount=False)],
+    )
     config.save(cfg)
     return cfg
 
