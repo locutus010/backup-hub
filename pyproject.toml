@@ -1,0 +1,29 @@
+[project]
+name = "protonback"
+version = "0.1.0"
+description = "NAS→Proton-Drive-Backup mit Terminal-UI"
+requires-python = ">=3.12"
+dependencies = [
+    "textual>=0.58",
+    "tomli-w>=1.0",
+]
+
+[project.scripts]
+protonback = "protonback.__main__:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["protonback"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
