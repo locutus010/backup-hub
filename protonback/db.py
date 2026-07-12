@@ -133,6 +133,10 @@ class RunLock:
             self._fh.close()
             self._fh = None
             raise AlreadyRunning("Ein Backup-Lauf ist bereits aktiv.")
+        except OSError:
+            self._fh.close()
+            self._fh = None
+            raise
         return self
 
     def __exit__(self, *exc) -> None:
