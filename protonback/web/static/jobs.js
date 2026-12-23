@@ -110,7 +110,7 @@ export function jobsView(main, { refresh }) {
       const words = { checking: "Vergleicht NAS und Cloud, ohne etwas zu ändern …", stopping: "Wird angehalten, sobald der aktuelle Schritt fertig ist …" }[job.state]
         ?? (busy ? `${progress.done.toLocaleString("de-DE")} von ${count(progress.total, "Datei", "Dateien")} erledigt` : "Vergleicht NAS und Cloud …");
       state = h("div", {}, h("progress", { class: job.kind, max: busy ? progress.total : undefined, value: busy ? progress.done : undefined, "aria-label": `Fortschritt ${job.name}` }),
-        h("p", {}, words), busy && progress.current && h("span", { class: "current soft small" }, progress.current));
+        h("p", {}, words), busy && progress.current && h("span", { class: "busy-file soft small" }, progress.current));
     }
     return h("li", { class: "panel", "data-job": job.id },
       h("div", { class: "spread" }, h("h2", { class: "break" }, job.name), h("span", { class: "soft" }, job.paused ? "Pausiert" : job.schedule_text)),

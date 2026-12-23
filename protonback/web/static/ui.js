@@ -15,6 +15,8 @@ export function h(tag, attrs = {}, ...kids) {
 const PATHS = {
   right: "M3 8h10M9 4l4 4-4 4",
   left: "M13 8H3m4-4L3 8l4 4",
+  folder: "M2 4h4l1.5 2H14v7H2z",
+  file: "M4 2h5l3 3v9H4z",
 };
 
 export function icon(name) {
