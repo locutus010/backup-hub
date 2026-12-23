@@ -65,6 +65,21 @@ NAS-Shares: Zusammenführen, Änderungen, Löschungen, Konflikte in beide Richtu
 - **Versionsliste mit Prüfsummen:** `https://proton.me/download/drive/cli/version.json`. Die SHA-512 im Dockerfile stimmt
   mit ihr und der hier installierten Datei überein.
 
+### Weboberfläche am echten Konto (2026-12-23/24, Ordner `/my-files/protonback-test/web`)
+
+Bedient über dieselbe Schnittstelle wie der Browser. Vor der CLI lief ein Wächter, der Änderungen außerhalb des
+Testordners ablehnt; er musste nie eingreifen.
+
+- **Backup:** Prüfen, drei Läufe mit geänderten und gelöschten Dateien, alle Fassungen geladen (auch mit `a:b?"x"` im
+  Namen und 3 MB binär), wiederhergestellt ohne etwas zu überschreiben, abgelaufener Stand weggeräumt.
+- **Sync:** beide Richtungen, Notbremse, Freigabe. Eine Löschung mehr als freigegeben hielt den Lauf wieder an.
+- **Anhalten und Neustart** mitten im Lauf: Beenden dauerte 12,5 s, danach ging es von selbst weiter, keine Datei doppelt.
+- **Gefunden:** Legen Backup und Sync gleichzeitig denselben Oberordner an, meldet `create-folder` dem zweiten
+  „existiert bereits". Das gilt jetzt nicht mehr als Fehler.
+- **Dauer:** 0,5 bis 1 s je lesendem Aufruf, 1 bis 3 s je Upload-Aufruf. Viele kleine Ordner dauern länger als viele Dateien.
+- **Bind-Mounts auf demselben Dateisystem** erkennt `os.path.ismount` nicht. Im Container ist das kein Problem, weil dessen
+  Dateisystem ein eigenes ist. Der Fehler ginge ohnehin zur sicheren Seite: Der Job startet nicht.
+
 ## Historisch: Stand 0.4.6 (2026-07-12)
 
 Überholt, wo es dem Abschnitt oben widerspricht (vor allem Konfliktstrategien und offene Punkte).

@@ -26,7 +26,7 @@ PROTONBACK_NAS_ROOT=/mnt/nas uv run protonback web   # Oberfläche auf http://12
 Backup (`plans/2026-07-12-protonback.md`), Sync (`plans/2026-12-23-sync.md`) und Weboberfläche
 (`plans/2026-12-23-web.md`, Design `specs/2026-12-23-web-design.md`) sind gebaut, alles unter `docs/superpowers/`.
 Die früher geplante Terminal-Oberfläche und der systemd-Timer sind entfallen, die Weboberfläche ersetzt beide.
-Backup und Sync sind am echten Konto getestet. Offen sind der Echttest der Weboberfläche und der Betrieb im Container auf dem NAS.
+Backup, Sync und Weboberfläche sind am echten Konto getestet. Offen ist der Betrieb im Container auf dem NAS.
 
 ## Architektur
 
