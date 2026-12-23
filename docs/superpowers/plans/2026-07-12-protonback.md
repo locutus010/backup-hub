@@ -1,1056 +1,442 @@
 # protonback Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Terminal-Backup-Tool `protonback`, das NAS-Mounts auf Proton Drive sichert (Mirror + datiertes Archiv) — headless per systemd-Timer, bedient über eine Textual-TUI.
+**Goal:** `protonback` sichert NAS-Mounts automatisch auf Proton Drive (Mirror, Versionen, Archiv für Gelöschtes) und bekommt danach eine Textual-Oberfläche.
 
-**Architecture:** Zwei Einstiegspunkte über ein Python-Paket: `protonback run` (headless Engine, vom systemd-User-Timer aufgerufen) und `protonback tui` (Textual-Cockpit). Gemeinsamer Zustand: `config.toml` (Quellen, Zeitplan, Aufbewahrung), SQLite-Index (Datei-Metadaten für schnelle Diffs + Lauf-Historie) und Log-Dateien pro Lauf. Die offizielle Proton Drive CLI wird als Subprozess mit `--json` angesteuert; ein dünner Wrapper (`proton.py`) isoliert deren genaue Syntax.
+**Architecture:** Python-Paket in Schichten: `config`/`db`/`diff`/`proton` → `engine` (ein Lauf) → `runner` (Lock, Log, Historie) → `__main__` und `tui`. Die offizielle Proton-CLI läuft als Subprozess, nur `proton.py` kennt ihre Syntax.
 
-**Tech Stack:** Python ≥ 3.12, uv, Textual, tomli-w, pytest, pytest-asyncio. Spec: `nas-backup/docs/superpowers/specs/2026-07-12-protonback-design.md`.
+**Tech Stack:** Python ≥ 3.12, uv, Textual (geprüft mit 8.2.8), tomli-w, pytest, pytest-asyncio, systemd-User-Units, `proton-drive` 0.9.0.
+
+**Spec:** `docs/superpowers/specs/2026-07-12-protonback-design.md` · **CLI-Referenz:** `docs/proton-cli-findings.md`
+
+**Überarbeitet 2026-12-23.** Die alte Fassung nutzte Optionen, die es in CLI 0.9.0 nicht mehr gibt, und konnte gelöschte Dateien ohne Archiv in den Papierkorb verschieben. Sie steht in der Git-Historie. Alle Tests unten liefen gegen einen Prototyp mit genau diesen Schnittstellen.
 
 ## Global Constraints
 
-- Alle Befehle laufen im Projektverzeichnis `/home/locutus010/claude/nas-backup/` (Git-Repo-Wurzel ist `/home/locutus010/claude/`).
-- Python ≥ 3.12; Abhängigkeiten nur: `textual`, `tomli-w` (Runtime) und `pytest`, `pytest-asyncio` (dev).
-- Alle Pfade sind per Umgebungsvariable übersteuerbar (für Tests): `PROTONBACK_CONFIG_DIR`, `PROTONBACK_STATE_DIR`, `PROTONBACK_SYSTEMD_DIR`.
-- UI-Texte und Meldungen auf Deutsch, Code-Bezeichner auf Englisch.
-- Tests dürfen NIE ein echtes Proton-Konto brauchen — die CLI wird durch `tests/fakes/proton-drive` ersetzt.
-- Die Engine darf bei fehlgeschlagenem Preflight (Mount fehlt / Session abgelaufen) keinerlei Remote-Änderungen ausführen.
-- Commits: Conventional Commits (`feat:`, `test:`, `chore:`, `docs:`), Suffix `Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>`.
-- SQLite-Verbindung mit `check_same_thread=False` (TUI-Worker-Thread nutzt dieselbe DB); Schreib-Serialisierung übernimmt der Run-Lock.
+- Befehle laufen in `/home/locutus010/claude/nas-backup/`; das ist auch die Git-Repo-Wurzel (Zweig `main`).
+- Runtime-Abhängigkeiten nur `textual` und `tomli-w`, dev nur `pytest` und `pytest-asyncio`.
+- Pfade sind übersteuerbar: `PROTONBACK_CONFIG_DIR`, `PROTONBACK_STATE_DIR`, `PROTONBACK_SYSTEMD_DIR`, `PROTON_DRIVE_CLI`.
+- Tests brauchen nie ein echtes Proton-Konto und kein systemd.
+- UI-Texte, Logs und Fehlermeldungen auf Deutsch, Bezeichner auf Englisch.
+- Schlägt Preflight oder Scan fehl, ändert der Lauf nichts in der Cloud.
+- Was nicht archiviert werden konnte, bleibt in der Cloud und im Index. Es gibt keinen Ersatzweg über den Papierkorb.
+- `filesystem empty-trash` und `filesystem delete` werden nie aufgerufen, auch nicht beim Testen.
+- Conventional Commits, Betreff auf Deutsch, **ohne** `Co-Authored-By`.
 
----
+## Review Focus
 
-### Task 1: Projekt-Scaffold (uv, Paket, pytest grün)
+1. Ein Unterordner ist nicht lesbar: Abbruch statt „alles darin gelöscht" — `test_scan_source_raises_on_unreadable_folder`, `test_unreadable_folder_aborts` (Tasks 6, 8).
+2. Das NAS verschwindet während des Scans: Abbruch ohne Änderung — `test_mount_lost_during_scan_aborts` (Task 8).
+3. Archivieren schlägt fehl: Datei und Index bleiben, der nächste Lauf holt es nach — `test_failed_archiving_keeps_file_and_index` (Task 8).
+4. Der Timer startet vor Netz oder Mount: sauberer Fehlschlag und neuer Versuch nach 10 Minuten — `test_expired_session_and_network_error_abort`, `test_write_units` (Tasks 8, 10).
+5. Dieselbe Datei wird am selben Tag zweimal gelöscht: kein Namenskonflikt, weil jeder Lauf ein eigenes Archiv hat — `test_archive_dir_contains_time` (Task 6).
 
-**Files:**
-- Create: `pyproject.toml`
-- Create: `.gitignore`
-- Create: `protonback/__init__.py`
-- Test: `tests/test_smoke.py`
+## Stand und Dateien
 
-**Interfaces:**
-- Produces: installierbares Paket `protonback` mit Script-Entry `protonback = protonback.__main__:main` (Task 8 liefert `__main__`), lauffähiges `uv run pytest`.
-
-- [ ] **Step 1: uv installieren (falls nicht vorhanden)**
-
-Run: `command -v uv || (curl -LsSf https://astral.sh/uv/install.sh | sh)`
-Danach: `export PATH="$HOME/.local/bin:$PATH"` und `uv --version` → Version wird ausgegeben.
-
-- [ ] **Step 2: Projektdateien anlegen**
-
-`pyproject.toml`:
-
-```toml
-[project]
-name = "protonback"
-version = "0.1.0"
-description = "NAS→Proton-Drive-Backup mit Terminal-UI"
-requires-python = ">=3.12"
-dependencies = [
-    "textual>=0.58",
-    "tomli-w>=1.0",
-]
-
-[project.scripts]
-protonback = "protonback.__main__:main"
-
-[dependency-groups]
-dev = [
-    "pytest>=8",
-    "pytest-asyncio>=0.23",
-]
-
-[tool.pytest.ini_options]
-asyncio_mode = "auto"
-testpaths = ["tests"]
-
-[tool.hatch.build.targets.wheel]
-packages = ["protonback"]
-
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-```
-
-`.gitignore`:
-
-```
-.venv/
-__pycache__/
-.pytest_cache/
-*.egg-info/
-```
-
-`protonback/__init__.py`:
-
-```python
-__version__ = "0.1.0"
-```
-
-`tests/test_smoke.py`:
-
-```python
-import protonback
-
-
-def test_package_importable():
-    assert protonback.__version__ == "0.1.0"
-```
-
-- [ ] **Step 3: Umgebung aufbauen und Tests laufen lassen**
-
-Run: `uv sync && uv run pytest -v`
-Expected: `1 passed`
-
-- [ ] **Step 4: Commit**
-
-```bash
-git add pyproject.toml .gitignore protonback/__init__.py tests/test_smoke.py uv.lock
-git commit -m "chore: protonback-Projektgerüst mit uv und pytest"
-```
-
----
-
-### Task 2: Proton-CLI-Verifikation (Findings-Dokument)
-
-**Files:**
-- Create: `docs/proton-cli-findings.md`
-
-**Interfaces:**
-- Produces: dokumentierte reale CLI-Syntax; Task 6 gleicht seine Kommando-Konstanten damit ab.
-
-- [ ] **Step 1: CLI suchen bzw. installieren**
-
-Run: `command -v proton-drive || echo "FEHLT"`
-Falls FEHLT: offizielles Binary von Proton beziehen (Download-Quelle laut https://proton.me/blog/proton-drive-cli bzw. https://proton.me/support/drive-cli, nach `~/.local/bin/proton-drive` legen, `chmod +x`). Falls in dieser Umgebung nicht ohne Nutzerinteraktion installierbar: im Findings-Dokument als „offen" vermerken und mit den Annahmen aus Schritt 3 weiterarbeiten.
-
-- [ ] **Step 2: Hilfetexte erheben (nur wenn CLI vorhanden)**
-
-Run: `proton-drive --help; proton-drive filesystem --help; proton-drive filesystem upload --help; proton-drive auth --help; proton-drive trash --help 2>&1 | head -50`
-
-- [ ] **Step 3: Findings dokumentieren**
-
-`docs/proton-cli-findings.md` — folgende Fragen beantworten (bei fehlender CLI: Spalte „Annahme" ausfüllen, Status „offen"):
-
-```markdown
-# Proton Drive CLI — Befunde
-
-| Frage | Befund / Annahme | Status |
+| Task | Inhalt | Stand |
 |---|---|---|
-| Binary installiert, Version? | … | … |
-| Listing-Befehl + JSON-Felder? | Annahme: `filesystem list <pfad> --json` → `[{"name","path","type","size"}]` | … |
-| Upload-Syntax + Conflict-Werte? | Annahme: `filesystem upload <lokal> <remote-ordner> --conflict-strategy replace` | … |
-| Legt Upload Zielordner automatisch an? | Annahme: ja | … |
-| Download-Syntax? | Annahme: `filesystem download <remote-datei> <lokaler-ordner>` | … |
-| Serverseitiges move/rename vorhanden? | Annahme: `filesystem move <quelle> <ziel-ordner>`; falls nein → Engine-Fallback (Spec) | … |
-| Löschen/Trash-Syntax? | Annahme: `trash <remote-pfad>` | … |
-| Session-Prüfung? | Annahme: Listing von `/` schlägt bei fehlender Anmeldung mit Auth-Fehlertext fehl | … |
-| Login-Befehl? | Annahme: `auth login` (öffnet Browser) | … |
-```
-
-Wichtig: Weicht die reale Syntax ab, werden in Task 6 NUR die Kommando-Konstanten in `protonback/proton.py` angepasst — die Methodensignaturen bleiben stabil.
-
-- [ ] **Step 4: Commit**
-
-```bash
-git add docs/proton-cli-findings.md
-git commit -m "docs: Befunde zur Proton-Drive-CLI-Syntax"
-```
+| 1–5 | Gerüst, CLI-Befunde, `config.py`, `db.py`, `diff.py` | erledigt |
+| **Etappe 1** | **Automatisches Backup** | |
+| 6 | Fundament nachschärfen: sicherer Scan, Config-Prüfung | offen |
+| 7 | `proton.py`, `tests/conftest.py`, `tests/fakes/proton-drive` | offen |
+| 8 | `engine.py` | offen |
+| 9 | `runner.py`, `__main__.py` | offen |
+| 10 | `scheduler.py`, Befehl `timer` | offen |
+| 11 | `README.md`, Test am echten Konto — **danach entscheidet der Nutzer über Etappe 2** | offen |
+| **Etappe 2** | **Oberfläche** | |
+| 12 | `tui/app.py`, `tui/overview.py` | offen |
+| 13 | `tui/sources.py` | offen |
+| 14 | `tui/runview.py` | offen |
+| 15 | `tui/restore.py` | offen |
 
 ---
 
-### Task 3: config.py (TOML laden/speichern, Pfad-Overrides)
+# Etappe 1: Automatisches Backup
+
+### Task 6: Fundament nachschärfen
 
 **Files:**
-- Create: `protonback/config.py`
-- Test: `tests/test_config.py`
+- Modify: `protonback/diff.py`, `protonback/config.py`, `protonback/db.py`
+- Test: `tests/test_diff.py`, `tests/test_config.py`, `tests/test_db.py`
 
 **Interfaces:**
-- Produces: `config_dir() -> Path`, `state_dir() -> Path`, `config_path() -> Path`, `@dataclass Source(name, local_path, remote_path, require_mount=True)`, `@dataclass Config(remote_root="/backup/nas", archive_root="/backup/archive", archive_keep_days=90, schedule="*-*-* 03:00:00", sources=[])`, `load(path=None) -> Config`, `save(cfg, path=None) -> None` (wirft `ValueError` bei doppelten/leeren Quellen).
+- Produces: `scan_source(root: Path) -> dict[str, FileStat]` (wirft `OSError`, wenn ein Ordner nicht lesbar ist); `ARCHIVE_FORMAT = "%Y-%m-%d_%H-%M-%S"`; `archive_dir(archive_root: str, moment: datetime) -> str`; `config.validate(cfg: Config) -> None` (wirft `ValueError`); `Database.abort_stale_runs() -> int`.
 
 - [ ] **Step 1: Failing Tests schreiben**
 
-`tests/test_config.py`:
+In `tests/test_diff.py` ersetzt `test_archive_dir_contains_time` den alten `test_archive_dir_format`; Importe: `datetime` statt `date`, dazu `pytest`.
 
 ```python
-import pytest
-
-from protonback import config
-from protonback.config import Config, Source
-
-
-@pytest.fixture(autouse=True)
-def isolated_dirs(tmp_path, monkeypatch):
-    monkeypatch.setenv("PROTONBACK_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("PROTONBACK_STATE_DIR", str(tmp_path / "state"))
-
-
-def test_defaults_when_no_file_exists():
-    cfg = config.load()
-    assert cfg.remote_root == "/my-files/backup/nas"
-    assert cfg.archive_root == "/my-files/backup/archive"
-    assert cfg.archive_keep_days == 90
-    assert cfg.sources == []
+def test_scan_source_raises_on_unreadable_folder(tmp_path):
+    (tmp_path / "ok.txt").write_text("x")
+    locked = tmp_path / "zu"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            scan_source(tmp_path)
+    finally:
+        locked.chmod(0o755)
 
 
-def test_save_and_load_roundtrip():
-    cfg = Config(
-        remote_root="/b/nas",
-        archive_root="/b/archiv",
-        archive_keep_days=30,
-        schedule="*-*-* 02:00:00",
-        sources=[Source("fotos", "/mnt/nas/fotos", "fotos", require_mount=False)],
-    )
-    config.save(cfg)
-    loaded = config.load()
-    assert loaded == cfg
-
-
-def test_save_rejects_duplicate_source_names():
-    cfg = Config(sources=[
-        Source("a", "/x", "a"),
-        Source("a", "/y", "b"),
-    ])
-    with pytest.raises(ValueError):
-        config.save(cfg)
-
-
-def test_save_rejects_incomplete_source():
-    cfg = Config(sources=[Source("", "/x", "a")])
-    with pytest.raises(ValueError):
-        config.save(cfg)
-
-
-def test_env_override_wins():
-    assert str(config.config_dir()).endswith("cfg")
-    assert str(config.state_dir()).endswith("state")
+def test_archive_dir_contains_time():
+    moment = datetime(2026, 12, 23, 3, 0, 5)
+    assert archive_dir("/my-files/archiv/", moment) == "/my-files/archiv/2026-12-23_03-00-05"
 ```
 
-- [ ] **Step 2: Tests laufen lassen — müssen fehlschlagen**
-
-Run: `uv run pytest tests/test_config.py -v`
-Expected: FAIL (`ModuleNotFoundError` / `ImportError`)
-
-- [ ] **Step 3: Implementierung**
-
-`protonback/config.py`:
+In `tests/test_config.py` im vorhandenen `test_save_and_load_roundtrip` die Pfade `/b/nas` und `/b/archiv` durch `/my-files/b/nas` und `/my-files/b/archiv` ersetzen und ergänzen:
 
 ```python
-from __future__ import annotations
-
-import os
-import tomllib
-from dataclasses import asdict, dataclass, field
-from pathlib import Path
-
-import tomli_w
-
-
-def config_dir() -> Path:
-    default = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "protonback"
-    return Path(os.environ.get("PROTONBACK_CONFIG_DIR", str(default)))
-
-
-def state_dir() -> Path:
-    default = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "protonback"
-    return Path(os.environ.get("PROTONBACK_STATE_DIR", str(default)))
-
-
-def config_path() -> Path:
-    return config_dir() / "config.toml"
-
-
-@dataclass
-class Source:
-    name: str
-    local_path: str
-    remote_path: str
-    require_mount: bool = True
-
-
-@dataclass
-class Config:
-    # Reale Proton-Drive-Wurzel ist /my-files (siehe docs/proton-cli-findings.md)
-    remote_root: str = "/my-files/backup/nas"
-    archive_root: str = "/my-files/backup/archive"
-    archive_keep_days: int = 90
-    schedule: str = "*-*-* 03:00:00"
-    sources: list[Source] = field(default_factory=list)
-
-
-def load(path: Path | None = None) -> Config:
-    path = path or config_path()
-    if not path.exists():
-        return Config()
-    data = tomllib.loads(path.read_text())
-    general = data.get("general", {})
-    return Config(
-        remote_root=general.get("remote_root", Config.remote_root),
-        archive_root=general.get("archive_root", Config.archive_root),
-        archive_keep_days=int(general.get("archive_keep_days", Config.archive_keep_days)),
-        schedule=general.get("schedule", Config.schedule),
-        sources=[Source(**s) for s in data.get("sources", [])],
-    )
-
-
-def save(cfg: Config, path: Path | None = None) -> None:
-    names = [s.name for s in cfg.sources]
-    if len(names) != len(set(names)):
-        raise ValueError("Quellen-Namen müssen eindeutig sein.")
-    for s in cfg.sources:
-        if not s.name or not s.local_path or not s.remote_path:
-            raise ValueError("Quelle unvollständig: Name, lokaler Pfad und Remote-Pfad sind Pflicht.")
-    path = path or config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    doc = {
-        "general": {
-            "remote_root": cfg.remote_root,
-            "archive_root": cfg.archive_root,
-            "archive_keep_days": cfg.archive_keep_days,
-            "schedule": cfg.schedule,
-        },
-        "sources": [asdict(s) for s in cfg.sources],
-    }
-    path.write_text(tomli_w.dumps(doc))
+@pytest.mark.parametrize("cfg, text", [
+    (Config(remote_root="/backup/nas"), "unter /my-files/"),
+    (Config(archive_keep_days=-1), "negativ"),
+    (Config(sources=[Source("a", "/x", "fotos"), Source("b", "/y", "fotos/2026")]), "überschneiden"),
+    (Config(remote_root="/my-files/b", archive_root="/my-files/b/fotos/archiv",
+            sources=[Source("a", "/x", "fotos")]), "überschneiden"),
+])
+def test_validate_rejects_dangerous_config(cfg, text):
+    with pytest.raises(ValueError, match=text):
+        config.validate(cfg)
 ```
 
-- [ ] **Step 4: Tests laufen lassen — müssen bestehen**
+In `tests/test_db.py`:
 
-Run: `uv run pytest tests/test_config.py -v`
+```python
+def test_abort_stale_runs_only_touches_running(tmp_path):
+    db = Database(tmp_path / "index.sqlite")
+    done, stale = db.start_run("a.log"), db.start_run("b.log")
+    db.finish_run(done, "ok")
+    assert db.abort_stale_runs() == 1
+    assert {r.id: r.status for r in db.last_runs()} == {done: "ok", stale: "aborted"}
+```
+
+- [ ] **Step 2: Tests laufen lassen**
+
+Run: `uv run pytest tests/test_diff.py tests/test_config.py tests/test_db.py -v`
+Expected: FAIL — der unlesbare Ordner wird stillschweigend übersprungen; `validate` und `abort_stale_runs` fehlen
+
+- [ ] **Step 3: Implementieren**
+
+- `scan_source`: `os.walk(root, onerror=…)`, wobei `onerror` die Ausnahme weiterwirft. Dateien per `lstat`, nur reguläre Dateien. Einzige geduldete Ausnahme ist `FileNotFoundError` bei einer einzelnen Datei (zwischen Auflisten und `lstat` gelöscht).
+- `validate` prüft der Reihe nach: Namen eindeutig; Pflichtfelder gefüllt (beide Meldungen aus dem heutigen `save` übernehmen); `remote_root` und `archive_root` beginnen mit `/my-files/`; `archive_keep_days >= 0`; kein Cloud-Ziel (jede Quelle und `archive_root`) ist gleich einem anderen oder liegt darin. `save` ruft `validate` auf.
+- `abort_stale_runs`: alle Läufe mit Status `running` auf `aborted` setzen, `finished_at` füllen, Meldung „Lauf wurde abgebrochen."; Rückgabe ist die Anzahl.
+
+- [ ] **Step 4: Gesamte Suite laufen lassen**
+
+Run: `uv run pytest -q`
 Expected: alle PASS
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add protonback/config.py tests/test_config.py
-git commit -m "feat: Konfiguration (TOML, XDG-Pfade, Env-Overrides)"
+git add protonback tests
+git commit -m "fix: Unlesbare Ordner brechen den Scan ab, Config wird geprüft"
 ```
 
 ---
 
-### Task 4: db.py (SQLite-Index, Lauf-Historie, Run-Lock)
+### Task 7: Proton-CLI-Wrapper und strenge Fake-CLI
 
 **Files:**
-- Create: `protonback/db.py`
-- Create: `protonback/diff.py` (nur `FileStat`, Rest folgt in Task 5)
-- Test: `tests/test_db.py`
-
-**Interfaces:**
-- Consumes: `FileStat` (definiert hier vorab in `diff.py`).
-- Produces: `Database(path)` mit `entries(source) -> dict[str, FileStat]`, `upsert_file(source, relpath, stat: FileStat)`, `remove_file(source, relpath)`, `start_run(log_path: str) -> int`, `finish_run(run_id, status, *, new=0, changed=0, deleted=0, failed=0, message="")`, `last_runs(limit=20) -> list[RunRow]`; `RunRow`-Dataclass; `RunLock(path)`-Contextmanager, wirft `AlreadyRunning`.
-
-- [ ] **Step 1: FileStat vorab anlegen**
-
-`protonback/diff.py` (Startinhalt — wird in Task 5 erweitert):
-
-```python
-from __future__ import annotations
-
-from dataclasses import dataclass
-
-
-@dataclass(frozen=True)
-class FileStat:
-    size: int
-    mtime_ns: int
-```
-
-- [ ] **Step 2: Failing Tests schreiben**
-
-`tests/test_db.py`:
-
-```python
-import pytest
-
-from protonback.db import AlreadyRunning, Database, RunLock
-from protonback.diff import FileStat
-
-
-@pytest.fixture
-def db(tmp_path):
-    return Database(tmp_path / "index.sqlite")
-
-
-def test_upsert_and_entries(db):
-    db.upsert_file("docs", "a.txt", FileStat(5, 100))
-    db.upsert_file("docs", "a.txt", FileStat(7, 200))
-    db.upsert_file("other", "b.txt", FileStat(1, 1))
-    assert db.entries("docs") == {"a.txt": FileStat(7, 200)}
-
-
-def test_remove_file(db):
-    db.upsert_file("docs", "a.txt", FileStat(5, 100))
-    db.remove_file("docs", "a.txt")
-    assert db.entries("docs") == {}
-
-
-def test_run_lifecycle(db):
-    run_id = db.start_run("/tmp/log")
-    db.finish_run(run_id, "ok", new=3, changed=1, message="")
-    runs = db.last_runs()
-    assert len(runs) == 1
-    assert runs[0].status == "ok"
-    assert runs[0].new_count == 3
-    assert runs[0].finished_at is not None
-    assert runs[0].log_path == "/tmp/log"
-
-
-def test_last_runs_orders_newest_first(db):
-    first = db.start_run("a")
-    db.finish_run(first, "ok")
-    second = db.start_run("b")
-    db.finish_run(second, "failed")
-    runs = db.last_runs()
-    assert [r.log_path for r in runs] == ["b", "a"]
-
-
-def test_run_lock_blocks_second_acquire(tmp_path):
-    lock_path = tmp_path / "run.lock"
-    with RunLock(lock_path):
-        with pytest.raises(AlreadyRunning):
-            with RunLock(lock_path):
-                pass
-    # nach Freigabe wieder möglich
-    with RunLock(lock_path):
-        pass
-```
-
-- [ ] **Step 3: Tests laufen lassen — müssen fehlschlagen**
-
-Run: `uv run pytest tests/test_db.py -v`
-Expected: FAIL (`ModuleNotFoundError: protonback.db`)
-
-- [ ] **Step 4: Implementierung**
-
-`protonback/db.py`:
-
-```python
-from __future__ import annotations
-
-import fcntl
-import sqlite3
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from pathlib import Path
-
-from protonback.diff import FileStat
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS files (
-    source TEXT NOT NULL,
-    relpath TEXT NOT NULL,
-    size INTEGER NOT NULL,
-    mtime_ns INTEGER NOT NULL,
-    uploaded_at TEXT NOT NULL,
-    PRIMARY KEY (source, relpath)
-);
-CREATE TABLE IF NOT EXISTS runs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    started_at TEXT NOT NULL,
-    finished_at TEXT,
-    status TEXT NOT NULL,
-    new_count INTEGER NOT NULL DEFAULT 0,
-    changed_count INTEGER NOT NULL DEFAULT 0,
-    deleted_count INTEGER NOT NULL DEFAULT 0,
-    failed_count INTEGER NOT NULL DEFAULT 0,
-    message TEXT NOT NULL DEFAULT '',
-    log_path TEXT NOT NULL DEFAULT ''
-);
-"""
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-@dataclass
-class RunRow:
-    id: int
-    started_at: str
-    finished_at: str | None
-    status: str
-    new_count: int
-    changed_count: int
-    deleted_count: int
-    failed_count: int
-    message: str
-    log_path: str
-
-
-class Database:
-    def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # check_same_thread=False: TUI-Worker-Thread schreibt, Run-Lock serialisiert Läufe
-        self.conn = sqlite3.connect(path, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(SCHEMA)
-
-    def entries(self, source: str) -> dict[str, FileStat]:
-        rows = self.conn.execute(
-            "SELECT relpath, size, mtime_ns FROM files WHERE source = ?", (source,)
-        )
-        return {r["relpath"]: FileStat(r["size"], r["mtime_ns"]) for r in rows}
-
-    def upsert_file(self, source: str, relpath: str, stat: FileStat) -> None:
-        self.conn.execute(
-            "INSERT INTO files (source, relpath, size, mtime_ns, uploaded_at)"
-            " VALUES (?, ?, ?, ?, ?)"
-            " ON CONFLICT(source, relpath) DO UPDATE SET size=excluded.size,"
-            " mtime_ns=excluded.mtime_ns, uploaded_at=excluded.uploaded_at",
-            (source, relpath, stat.size, stat.mtime_ns, _now()),
-        )
-        self.conn.commit()
-
-    def remove_file(self, source: str, relpath: str) -> None:
-        self.conn.execute(
-            "DELETE FROM files WHERE source = ? AND relpath = ?", (source, relpath)
-        )
-        self.conn.commit()
-
-    def start_run(self, log_path: str) -> int:
-        cur = self.conn.execute(
-            "INSERT INTO runs (started_at, status, log_path) VALUES (?, 'running', ?)",
-            (_now(), log_path),
-        )
-        self.conn.commit()
-        return cur.lastrowid
-
-    def finish_run(
-        self,
-        run_id: int,
-        status: str,
-        *,
-        new: int = 0,
-        changed: int = 0,
-        deleted: int = 0,
-        failed: int = 0,
-        message: str = "",
-    ) -> None:
-        self.conn.execute(
-            "UPDATE runs SET finished_at=?, status=?, new_count=?, changed_count=?,"
-            " deleted_count=?, failed_count=?, message=? WHERE id=?",
-            (_now(), status, new, changed, deleted, failed, message, run_id),
-        )
-        self.conn.commit()
-
-    def last_runs(self, limit: int = 20) -> list[RunRow]:
-        rows = self.conn.execute(
-            "SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,)
-        )
-        return [RunRow(**dict(r)) for r in rows]
-
-
-class AlreadyRunning(RuntimeError):
-    pass
-
-
-class RunLock:
-    """Exklusiver Datei-Lock, verhindert parallele Backup-Läufe."""
-
-    def __init__(self, path: Path):
-        self.path = path
-        self._fh = None
-
-    def __enter__(self) -> "RunLock":
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._fh = open(self.path, "w")
-        try:
-            fcntl.flock(self._fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            self._fh.close()
-            self._fh = None
-            raise AlreadyRunning("Ein Backup-Lauf ist bereits aktiv.")
-        return self
-
-    def __exit__(self, *exc) -> None:
-        if self._fh is not None:
-            fcntl.flock(self._fh, fcntl.LOCK_UN)
-            self._fh.close()
-            self._fh = None
-```
-
-- [ ] **Step 5: Tests laufen lassen — müssen bestehen**
-
-Run: `uv run pytest tests/test_db.py -v`
-Expected: alle PASS
-
-- [ ] **Step 6: Commit**
-
-```bash
-git add protonback/db.py protonback/diff.py tests/test_db.py
-git commit -m "feat: SQLite-Index, Lauf-Historie und Run-Lock"
-```
-
----
-
-### Task 5: diff.py (Scan, Diff, Archiv-Pfad)
-
-**Files:**
-- Modify: `protonback/diff.py`
-- Test: `tests/test_diff.py`
-
-**Interfaces:**
-- Consumes: `FileStat` (Task 4).
-- Produces: `scan_source(root: Path) -> dict[str, FileStat]` (rekursiv, überspringt Symlinks und Verzeichnisse, Schlüssel = POSIX-Relativpfad), `@dataclass Diff(new: list[str], changed: list[str], deleted: list[str])` (jeweils sortiert), `compute_diff(local, indexed) -> Diff`, `archive_dir(archive_root: str, day: date) -> str` (`"/backup/archive/2026-07-12"`).
-
-- [ ] **Step 1: Failing Tests schreiben**
-
-`tests/test_diff.py`:
-
-```python
-from datetime import date
-
-from protonback.diff import FileStat, archive_dir, compute_diff, scan_source
-
-
-def test_scan_source_finds_nested_files_skips_symlinks(tmp_path):
-    (tmp_path / "a.txt").write_text("aa")
-    (tmp_path / "sub").mkdir()
-    (tmp_path / "sub" / "b.txt").write_text("b")
-    (tmp_path / "link.txt").symlink_to(tmp_path / "a.txt")
-    result = scan_source(tmp_path)
-    assert set(result) == {"a.txt", "sub/b.txt"}
-    assert result["a.txt"].size == 2
-
-
-def test_compute_diff_categories():
-    local = {
-        "neu.txt": FileStat(1, 1),
-        "gleich.txt": FileStat(2, 2),
-        "anders.txt": FileStat(3, 99),
-    }
-    indexed = {
-        "gleich.txt": FileStat(2, 2),
-        "anders.txt": FileStat(3, 3),
-        "weg.txt": FileStat(4, 4),
-    }
-    d = compute_diff(local, indexed)
-    assert d.new == ["neu.txt"]
-    assert d.changed == ["anders.txt"]
-    assert d.deleted == ["weg.txt"]
-
-
-def test_compute_diff_empty_index_means_all_new():
-    d = compute_diff({"a": FileStat(1, 1), "b": FileStat(2, 2)}, {})
-    assert d.new == ["a", "b"]
-    assert d.changed == [] and d.deleted == []
-
-
-def test_archive_dir_format():
-    assert archive_dir("/backup/archive/", date(2026, 7, 12)) == "/backup/archive/2026-07-12"
-```
-
-- [ ] **Step 2: Tests laufen lassen — müssen fehlschlagen**
-
-Run: `uv run pytest tests/test_diff.py -v`
-Expected: FAIL (`ImportError: cannot import name 'scan_source'`)
-
-- [ ] **Step 3: Implementierung**
-
-`protonback/diff.py` (vollständiger neuer Inhalt):
-
-```python
-from __future__ import annotations
-
-from dataclasses import dataclass, field
-from datetime import date
-from pathlib import Path
-from typing import Mapping
-
-
-@dataclass(frozen=True)
-class FileStat:
-    size: int
-    mtime_ns: int
-
-
-@dataclass
-class Diff:
-    new: list[str] = field(default_factory=list)
-    changed: list[str] = field(default_factory=list)
-    deleted: list[str] = field(default_factory=list)
-
-
-def scan_source(root: Path) -> dict[str, FileStat]:
-    result: dict[str, FileStat] = {}
-    for path in root.rglob("*"):
-        if path.is_symlink() or not path.is_file():
-            continue
-        st = path.stat()
-        result[path.relative_to(root).as_posix()] = FileStat(st.st_size, st.st_mtime_ns)
-    return result
-
-
-def compute_diff(
-    local: Mapping[str, FileStat], indexed: Mapping[str, FileStat]
-) -> Diff:
-    diff = Diff()
-    for relpath, stat in local.items():
-        old = indexed.get(relpath)
-        if old is None:
-            diff.new.append(relpath)
-        elif (old.size, old.mtime_ns) != (stat.size, stat.mtime_ns):
-            diff.changed.append(relpath)
-    diff.deleted = sorted(set(indexed) - set(local))
-    diff.new.sort()
-    diff.changed.sort()
-    return diff
-
-
-def archive_dir(archive_root: str, day: date) -> str:
-    return f"{archive_root.rstrip('/')}/{day.isoformat()}"
-```
-
-- [ ] **Step 4: Alle Tests laufen lassen (auch Task 4 darf nicht brechen)**
-
-Run: `uv run pytest -v`
-Expected: alle PASS
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add protonback/diff.py tests/test_diff.py
-git commit -m "feat: Quellen-Scan und Diff-Logik"
-```
-
----
-
-### Task 6: Fake-CLI + proton.py (Subprozess-Wrapper)
-
-**Files:**
-- Create: `tests/fakes/proton-drive` (ausführbar!)
-- Create: `protonback/proton.py`
+- Create: `protonback/proton.py`, `tests/conftest.py`, `tests/fakes/proton-drive` (ausführbar)
 - Test: `tests/test_proton.py`
 
 **Interfaces:**
-- Produces: Exceptions `ProtonError`, `AuthError(ProtonError)`, `UnsupportedOperation(ProtonError)`, `NotFoundError(ProtonError)`; `@dataclass RemoteEntry(name, path, is_dir, size=0)`; `ProtonClient(binary="proton-drive", timeout=3600)` mit `check_session() -> bool`, `list(remote_path) -> list[RemoteEntry]`, `upload(local: Path, remote_dir: str)`, `download(remote_path: str, local_dir: Path)`, `move(remote_path: str, remote_dir: str)`, `delete(remote_path: str)`, Attribut `binary`.
-- Fake-Protokoll (== angenommene reale Syntax, Abgleich mit `docs/proton-cli-findings.md`!): Flags stehen stets NACH den Positionsargumenten. Exit 2 = unbekanntes Kommando, Exit 3 = nicht gefunden, Auth-Fehler = Text „not logged in" auf stderr.
+- Produces: `ProtonError`, `AuthError(ProtonError)`, `NotFoundError(ProtonError)`; `@dataclass RemoteEntry(name: str, path: str, is_dir: bool, size: int = 0)`; `default_binary() -> str`; `ProtonClient(binary: str | None = None)` mit `binary` und
+  - `check_session() -> bool` (nur `AuthError` ergibt `False`, andere Fehler werden geworfen)
+  - `list(remote_path: str) -> list[RemoteEntry]`, `exists(remote_path: str) -> bool`, `folder_size(remote_path: str) -> int`
+  - `ensure_folder(remote_path: str) -> None`
+  - `upload(local: Path, remote_dir: str) -> None`, `download(remote_path: str, local_dir: Path) -> None`
+  - `move(remote_path: str, remote_dir: str) -> None`, `trash(remote_path: str) -> None`
+- Test-Fixtures für alle weiteren Tasks: `remote` (`files`, `folders`, `patch(**values)`); `isolated_env` greift automatisch.
 
-- [ ] **Step 1: Fake-CLI schreiben**
+- [ ] **Step 1: Fake-CLI und Fixtures anlegen**
 
-`tests/fakes/proton-drive`:
+`tests/fakes/proton-drive`, danach `chmod +x tests/fakes/proton-drive`:
 
 ```python
 #!/usr/bin/env python3
-"""Fake proton-drive CLI für Tests. Remote-Zustand als JSON in $FAKE_REMOTE.
+"""Fake der proton-drive CLI 0.9.0. Remote-Zustand als JSON in $FAKE_REMOTE.
 
-Zustandsformat:
-{
-  "logged_in": true,
-  "no_move": false,        # true => 'filesystem move' meldet unbekanntes Kommando (Exit 2)
-  "fail_uploads": 0,       # n > 0 => die nächsten n Uploads schlagen fehl
-  "files": {"/backup/nas/docs/a.txt": {"size": 5, "content": "hallo"}}
-}
+{"logged_in": true,
+ "fail": {"upload": 1},                       # die nächsten n Aufrufe schlagen fehl
+ "folders": ["/my-files"],
+ "files": {"/my-files/a.txt": ["alt", "neu"]}}  # Inhalt je Version, letzte = aktuell
+
+Bewusst streng wie das Original: Zielordner müssen existieren, ein Upload ohne
+Konfliktstrategie und ein Verschieben auf einen belegten Namen schlagen fehl.
 """
 import json
 import os
 import sys
 from pathlib import Path
 
-STATE_PATH = Path(os.environ["FAKE_REMOTE"])
+STATE = Path(os.environ["FAKE_REMOTE"])
 
 
-def load():
-    return json.loads(STATE_PATH.read_text())
-
-
-def save(state):
-    STATE_PATH.write_text(json.dumps(state, indent=1))
-
-
-def die(msg, code=1):
+def die(msg):
     print(msg, file=sys.stderr)
-    raise SystemExit(code)
-
-
-def norm(p):
-    return "/" + p.strip("/")
+    raise SystemExit(1)
 
 
 def main():
-    args = [a for a in sys.argv[1:] if a != "--json"]
-    state = load()
+    state = json.loads(STATE.read_text())
+    folders, files = state["folders"], state["files"]
+    group, cmd, *rest = sys.argv[1:]
+    opts, pos = {}, []
+    while rest:
+        arg = rest.pop(0)
+        if arg in ("-f", "-d"):
+            opts[arg] = rest.pop(0)
+        elif arg == "-j":
+            opts[arg] = True
+        elif arg.startswith("-"):
+            die(f"Unknown option: {arg}")
+        else:
+            pos.append(arg)
+
+    def save():
+        STATE.write_text(json.dumps(state))
+
+    def need(path, *kinds):
+        if not any(path in kind for kind in kinds):
+            die(f"Node not found: {path.rsplit('/', 1)[1]}")
+
+    def node(path):
+        name = {"ok": True, "value": path.rsplit("/", 1)[1]}
+        if path in folders:
+            return {"uid": path, "name": name, "type": "folder", "folder": {}}
+        return {"uid": path, "name": name, "type": "file",
+                "activeRevision": {"claimedSize": len(files[path][-1].encode())}}
+
     if not state.get("logged_in", True):
-        die("Error: not logged in")
+        die("You need to login first")
+    if state.get("fail", {}).get(cmd, 0) > 0:
+        state["fail"][cmd] -= 1
+        save()
+        die(f"{cmd} failed (simulated)")
+    if group != "filesystem":
+        die(f"Usage: unknown {group}")
 
-    if args[:2] == ["filesystem", "list"]:
-        base = norm(args[2])
-        entries = {}
-        for path, meta in state["files"].items():
-            if not path.startswith(base + "/"):
-                continue
-            rest = path[len(base) + 1:]
-            name = rest.split("/")[0]
-            if "/" in rest:
-                entries[name] = {"name": name, "path": f"{base}/{name}",
-                                 "type": "folder", "size": 0}
-            else:
-                entries[name] = {"name": name, "path": path,
-                                 "type": "file", "size": meta["size"]}
-        print(json.dumps(sorted(entries.values(), key=lambda e: e["name"])))
-    elif args[:2] == ["filesystem", "upload"]:
-        if state.get("fail_uploads", 0) > 0:
-            state["fail_uploads"] -= 1
-            save(state)
-            die("Error: upload failed (simulated)")
-        local = Path(args[2])
-        dest = norm(args[3]) + "/" + local.name
-        state["files"][dest] = {"size": local.stat().st_size,
-                                "content": local.read_text(errors="replace")}
-        save(state)
-    elif args[:2] == ["filesystem", "download"]:
-        src = norm(args[2])
-        if src not in state["files"]:
-            die("Error: not found", 3)
-        out = Path(args[3]) / src.rsplit("/", 1)[1]
-        out.write_text(state["files"][src].get("content", ""))
-    elif args[:2] == ["filesystem", "move"]:
-        if state.get("no_move"):
-            die("Error: unknown command 'move'", 2)
-        src = norm(args[2])
-        if src not in state["files"]:
-            die("Error: not found", 3)
-        dest = norm(args[3]) + "/" + src.rsplit("/", 1)[1]
-        state["files"][dest] = state["files"].pop(src)
-        save(state)
-    elif args[:2] == ["filesystem", "trash"]:
-        target = norm(args[2])
-        matches = [p for p in state["files"]
-                   if p == target or p.startswith(target + "/")]
-        if not matches:
-            die("Error: not found", 3)
-        for p in matches:
-            del state["files"][p]
-        save(state)
+    if cmd == "list":
+        base = pos[0].rstrip("/")
+        if base:
+            need(base, folders)
+        print(json.dumps([node(p) for p in sorted([*folders, *files])
+                          if p.rsplit("/", 1)[0] == base]))
+    elif cmd == "info":
+        need(pos[0], folders, files)
+        print(json.dumps(node(pos[0])))
+    elif cmd == "size":
+        need(pos[0], folders)
+        print(json.dumps({"size": sum(len(v.encode()) for p, vs in files.items()
+                                      if p.startswith(pos[0] + "/") for v in vs),
+                          "numberOfDescendants": 0}))
+    elif cmd == "create-folder":
+        need(pos[0], folders)
+        path = f"{pos[0]}/{pos[1]}"
+        if path in folders or path in files:
+            die("A file or folder with that name already exists")
+        folders.append(path)
+        save()
+    elif cmd == "upload":
+        *sources, parent = pos
+        need(parent, folders)
+        if opts.get("-f") != "create-new-revision" or opts.get("-d") != "merge":
+            die("Interactive prompt: conflict strategy missing")
+        for src in sources:
+            content = Path(src).read_text()
+            versions = files.setdefault(f"{parent}/{Path(src).name}", [])
+            if not versions or versions[-1] != content:
+                versions.append(content)
+        save()
+    elif cmd == "download":
+        *sources, dest = pos
+        for src in sources:
+            need(src, files)
+            (Path(dest) / src.rsplit("/", 1)[1]).write_text(files[src][-1])
+    elif cmd == "move":
+        *sources, parent = pos
+        for src in sources:
+            need(src, files)
+        need(parent, folders)
+        for src in sources:
+            target = f"{parent}/{src.rsplit('/', 1)[1]}"
+            if target in files:
+                die("A file or folder with that name already exists")
+            files[target] = files.pop(src)
+        save()
+    elif cmd == "trash":
+        need(pos[0], folders, files)
+        inside = lambda p: p == pos[0] or p.startswith(pos[0] + "/")
+        state["folders"] = [p for p in folders if not inside(p)]
+        state["files"] = {p: v for p, v in files.items() if not inside(p)}
+        save()
     else:
-        die(f"Error: unknown command {' '.join(args)}", 2)
+        die(f"Usage: unknown {cmd}")
 
 
-if __name__ == "__main__":
-    main()
+main()
 ```
 
-Run: `chmod +x tests/fakes/proton-drive`
+`tests/conftest.py`:
+
+```python
+import json
+from pathlib import Path
+
+import pytest
+
+FAKE = str(Path(__file__).parent / "fakes" / "proton-drive")
+
+
+class Remote:
+    """Lesen und Ändern des Fake-Cloud-Zustands."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        path.write_text(json.dumps({"logged_in": True, "fail": {},
+                                    "folders": ["/my-files"], "files": {}}))
+
+    @property
+    def files(self) -> dict[str, list[str]]:
+        return json.loads(self.path.read_text())["files"]
+
+    @property
+    def folders(self) -> list[str]:
+        return json.loads(self.path.read_text())["folders"]
+
+    def patch(self, **values) -> None:
+        self.path.write_text(json.dumps(json.loads(self.path.read_text()) | values))
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(tmp_path, monkeypatch):
+    for name in ("CONFIG", "STATE", "SYSTEMD"):
+        monkeypatch.setenv(f"PROTONBACK_{name}_DIR", str(tmp_path / name.lower()))
+    monkeypatch.setenv("PROTON_DRIVE_CLI", FAKE)
+
+
+@pytest.fixture
+def remote(tmp_path, monkeypatch):
+    path = tmp_path / "remote.json"
+    monkeypatch.setenv("FAKE_REMOTE", str(path))
+    return Remote(path)
+```
 
 - [ ] **Step 2: Failing Tests schreiben**
 
 `tests/test_proton.py`:
 
 ```python
-import json
-from pathlib import Path
+import subprocess
 
 import pytest
 
-from protonback.proton import (
-    AuthError,
-    NotFoundError,
-    ProtonClient,
-    ProtonError,
-    UnsupportedOperation,
-)
-
-FAKE = str(Path(__file__).parent / "fakes" / "proton-drive")
+from protonback import proton
+from protonback.proton import AuthError, NotFoundError, ProtonClient, ProtonError
 
 
-@pytest.fixture
-def remote(tmp_path, monkeypatch):
-    state = tmp_path / "remote.json"
-    state.write_text(json.dumps({
-        "logged_in": True,
-        "files": {"/backup/nas/docs/a.txt": {"size": 5, "content": "hallo"}},
-    }))
-    monkeypatch.setenv("FAKE_REMOTE", str(state))
-    return state
+def test_list_maps_real_json_schema(remote):
+    remote.patch(folders=["/my-files", "/my-files/docs"], files={"/my-files/a.txt": ["hallo"]})
+    entries = {e.name: e for e in ProtonClient().list("/my-files")}
+    assert entries["a.txt"].path == "/my-files/a.txt"
+    assert (entries["a.txt"].is_dir, entries["a.txt"].size) == (False, 5)
+    assert entries["docs"].is_dir is True
 
 
-@pytest.fixture
-def client():
-    return ProtonClient(binary=FAKE)
+def test_list_skips_undecryptable_names_and_escapes_slash(monkeypatch):
+    client = ProtonClient()
+    monkeypatch.setattr(client, "_run", lambda *a, **k:
+                        '[{"name": {"ok": false}, "type": "file"},'
+                        ' {"name": {"ok": true, "value": "a/b"}, "type": "folder"}]')
+    assert [e.path for e in client.list("/my-files")] == ["/my-files/a\\/b"]
 
 
-def test_list_returns_entries(client, remote):
-    entries = client.list("/backup/nas/docs")
-    assert len(entries) == 1
-    assert entries[0].name == "a.txt"
-    assert entries[0].is_dir is False
-    assert entries[0].size == 5
+def test_ensure_folder_creates_all_levels_once(remote):
+    client = ProtonClient()
+    client.ensure_folder("/my-files/backup/nas/docs")
+    client.ensure_folder("/my-files/backup/nas/docs")
+    assert remote.folders == ["/my-files", "/my-files/backup", "/my-files/backup/nas",
+                              "/my-files/backup/nas/docs"]
 
 
-def test_list_derives_folders(client, remote):
-    entries = client.list("/backup/nas")
-    assert entries[0].name == "docs"
-    assert entries[0].is_dir is True
-
-
-def test_upload_and_download_roundtrip(client, remote, tmp_path):
-    local = tmp_path / "neu.txt"
-    local.write_text("inhalt")
-    client.upload(local, "/backup/nas/docs")
-    out = tmp_path / "out"
-    out.mkdir()
-    client.download("/backup/nas/docs/neu.txt", out)
-    assert (out / "neu.txt").read_text() == "inhalt"
-
-
-def test_move(client, remote):
-    client.move("/backup/nas/docs/a.txt", "/backup/archive/2026-07-12/docs")
-    files = json.loads(remote.read_text())["files"]
-    assert "/backup/archive/2026-07-12/docs/a.txt" in files
-    assert "/backup/nas/docs/a.txt" not in files
-
-
-def test_delete(client, remote):
-    client.delete("/backup/nas/docs/a.txt")
-    assert json.loads(remote.read_text())["files"] == {}
-
-
-def test_auth_error_maps_to_authexception(client, remote):
-    state = json.loads(remote.read_text())
-    state["logged_in"] = False
-    remote.write_text(json.dumps(state))
-    with pytest.raises(AuthError):
-        client.list("/")
-    assert client.check_session() is False
-
-
-def test_check_session_true(client, remote):
-    assert client.check_session() is True
-
-
-def test_unknown_command_maps_to_unsupported(client, remote):
-    state = json.loads(remote.read_text())
-    state["no_move"] = True
-    remote.write_text(json.dumps(state))
-    with pytest.raises(UnsupportedOperation):
-        client.move("/backup/nas/docs/a.txt", "/x")
-
-
-def test_missing_file_maps_to_notfound(client, remote):
+def test_upload_requires_folder_and_keeps_old_version(remote, tmp_path):
+    local = tmp_path / "a.txt"
+    local.write_text("alt")
+    client = ProtonClient()
     with pytest.raises(NotFoundError):
-        client.download("/gibt/es/nicht", Path("/tmp"))
+        client.upload(local, "/my-files/fehlt")
+    client.upload(local, "/my-files")
+    local.write_text("neu")
+    client.upload(local, "/my-files")
+    assert remote.files == {"/my-files/a.txt": ["alt", "neu"]}
 
 
-def test_missing_binary_maps_to_protonerror(remote):
-    with pytest.raises(ProtonError):
-        ProtonClient(binary="/nicht/vorhanden").list("/")
+def test_move_download_trash_and_size(remote, tmp_path):
+    remote.patch(folders=["/my-files", "/my-files/x"], files={"/my-files/a.txt": ["hallo"]})
+    client = ProtonClient()
+    client.move("/my-files/a.txt", "/my-files/x")
+    client.download("/my-files/x/a.txt", tmp_path)
+    assert (tmp_path / "a.txt").read_text() == "hallo"
+    assert client.folder_size("/my-files/x") == 5
+    client.trash("/my-files/x")
+    assert remote.files == {}
+
+
+def test_missing_session(remote):
+    remote.patch(logged_in=False)
+    assert ProtonClient().check_session() is False
+    with pytest.raises(AuthError):
+        ProtonClient().list("/my-files")
+
+
+def test_missing_binary_and_timeout_become_proton_errors(remote, monkeypatch):
+    with pytest.raises(ProtonError, match="nicht ausführbar"):
+        ProtonClient("/nicht/da").list("/my-files")
+
+    def hang(*args, **kwargs):
+        raise subprocess.TimeoutExpired("proton-drive", 1)
+
+    monkeypatch.setattr(proton.subprocess, "run", hang)
+    with pytest.raises(ProtonError, match="Zeitüberschreitung"):
+        ProtonClient().list("/my-files")
+
+
+def test_default_binary_finds_local_bin_without_path(monkeypatch, tmp_path):
+    monkeypatch.delenv("PROTON_DRIVE_CLI")
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert proton.default_binary() == str(tmp_path / ".local/bin/proton-drive")
 ```
 
-- [ ] **Step 3: Tests laufen lassen — müssen fehlschlagen**
+- [ ] **Step 3: Tests laufen lassen**
 
 Run: `uv run pytest tests/test_proton.py -v`
-Expected: FAIL (`ModuleNotFoundError: protonback.proton`)
+Expected: FAIL — `ModuleNotFoundError: protonback.proton`
 
-- [ ] **Step 4: Implementierung**
+- [ ] **Step 4: `protonback/proton.py` implementieren**
 
-`protonback/proton.py` — WICHTIG: Kommando-Konstanten gegen `docs/proton-cli-findings.md` (Task 2) abgleichen; bei Abweichung nur die Argumentlisten hier ändern, Signaturen stabil lassen:
+| Methode | Argumente nach `proton-drive filesystem` |
+|---|---|
+| `check_session` | `list -j /` |
+| `list` | `list -j PFAD` |
+| `exists` | `info -j PFAD` |
+| `folder_size` | `size -j PFAD` |
+| `ensure_folder` | `create-folder ELTERN NAME` je fehlender Ebene |
+| `upload` | `upload -f create-new-revision -d merge LOKAL ZIEL` |
+| `download` | `download -f rename -d merge PFAD ZIEL` |
+| `move` | `move PFAD ZIEL` |
+| `trash` | `trash PFAD` |
 
-```python
-from __future__ import annotations
+- Jeder Aufruf mit `stdin=DEVNULL`, damit eine Rückfrage der CLI nie hängen bleibt. Timeout 300 s, bei Upload und Download 24 h.
+- Fehlertext aus stderr, sonst stdout, klein verglichen: `need to login`, `not logged in`, `unauthorized`, `session expired` → `AuthError`; `node not found` → `NotFoundError`; alles andere → `ProtonError`. `OSError` beim Start → „proton-drive nicht ausführbar (…)", Timeout → „Zeitüberschreitung bei: …", kaputtes JSON → `ProtonError`.
+- `list`: Einträge mit `name.ok == false` überspringen, `/` im Namen als `\/` in `path` maskieren, Größe aus `activeRevision.claimedSize`.
+- `ensure_folder`: ab der Ebene unter `/my-files` prüfen und anlegen; bekannte Ordner pro Client merken, damit nicht jede Datei neu prüft.
+- `default_binary`: `PROTON_DRIVE_CLI`, sonst `shutil.which`, sonst `~/.local/bin/proton-drive`.
 
-import json
-import subprocess
-from dataclasses import dataclass
-from pathlib import Path
-
-
-class ProtonError(Exception):
-    pass
-
-
-class AuthError(ProtonError):
-    pass
-
-
-class UnsupportedOperation(ProtonError):
-    pass
-
-
-class NotFoundError(ProtonError):
-    pass
-
-
-AUTH_HINTS = ("not logged in", "need to login", "unauthorized", "authentication", "session expired")
-
-
-@dataclass
-class RemoteEntry:
-    name: str
-    path: str
-    is_dir: bool
-    size: int = 0
-
-
-class ProtonClient:
-    """Dünner Wrapper um die offizielle proton-drive CLI (--json-Modus)."""
-
-    def __init__(self, binary: str = "proton-drive", timeout: int = 3600):
-        self.binary = binary
-        self.timeout = timeout
-
-    def _run(self, args: list[str], parse: bool = False):
-        try:
-            proc = subprocess.run(
-                [self.binary, *args, "--json"],
-                capture_output=True,
-                text=True,
-                timeout=self.timeout,
-            )
-        except FileNotFoundError:
-            raise ProtonError(
-                f"proton-drive nicht gefunden ({self.binary}) — bitte installieren."
-            )
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout).strip()
-            low = err.lower()
-            if any(h in low for h in AUTH_HINTS):
-                raise AuthError(err)
-            if proc.returncode == 2 or "unknown command" in low:
-                raise UnsupportedOperation(err)
-            if proc.returncode == 3 or "not found" in low:
-                raise NotFoundError(err)
-            raise ProtonError(err or f"proton-drive Exit-Code {proc.returncode}")
-        if parse and proc.stdout.strip():
-            return json.loads(proc.stdout)
-        return None
-
-    def check_session(self) -> bool:
-        try:
-            self.list("/")
-        except AuthError:
-            return False
-        return True
-
-    def list(self, remote_path: str) -> list[RemoteEntry]:
-        raw = self._run(["filesystem", "list", remote_path], parse=True) or []
-        return [
-            RemoteEntry(
-                name=e["name"],
-                path=e["path"],
-                is_dir=e.get("type") == "folder",
-                size=int(e.get("size", 0)),
-            )
-            for e in raw
-        ]
-
-    def upload(self, local: Path, remote_dir: str) -> None:
-        self._run([
-            "filesystem", "upload", str(local), remote_dir,
-            "--conflict-strategy", "replace",
-        ])
-
-    def download(self, remote_path: str, local_dir: Path) -> None:
-        self._run(["filesystem", "download", remote_path, str(local_dir)])
-
-    def move(self, remote_path: str, remote_dir: str) -> None:
-        self._run(["filesystem", "move", remote_path, remote_dir])
-
-    def delete(self, remote_path: str) -> None:
-        self._run(["filesystem", "trash", remote_path])
-```
-
-- [ ] **Step 5: Tests laufen lassen — müssen bestehen**
+- [ ] **Step 5: Tests laufen lassen**
 
 Run: `uv run pytest tests/test_proton.py -v`
 Expected: alle PASS
@@ -1058,703 +444,439 @@ Expected: alle PASS
 - [ ] **Step 6: Commit**
 
 ```bash
-git add tests/fakes/proton-drive protonback/proton.py tests/test_proton.py
-git commit -m "feat: Proton-CLI-Wrapper mit Fake-CLI für Tests"
+git add protonback/proton.py tests
+git commit -m "feat: Proton-CLI-Wrapper für Version 0.9.0 mit strenger Fake-CLI"
 ```
 
 ---
 
-### Task 7: engine.py (Backup-Orchestrierung)
+### Task 8: Backup-Engine
 
 **Files:**
 - Create: `protonback/engine.py`
 - Test: `tests/test_engine.py`
 
 **Interfaces:**
-- Consumes: `Config`/`Source` (Task 3), `Database` (Task 4), `scan_source`/`compute_diff`/`archive_dir`/`FileStat` (Task 5), `ProtonClient` + Exceptions (Task 6).
-- Produces: `@dataclass Progress(total, done, current)`, `@dataclass RunResult(status="ok", message="", new=0, changed=0, deleted=0, failed=0)`, `run_backup(cfg, db, client, log, on_progress=None, today=None) -> RunResult`; Modul-Konstanten `RETRIES = 3`, `RETRY_SLEEP = 2.0` (Tests patchen `RETRY_SLEEP` auf 0).
+- Consumes: Tasks 6 und 7, `Database.entries/upsert_file/remove_file`, `compute_diff`.
+- Produces: `RETRIES = 3`, `RETRY_SLEEP = 2.0`; `@dataclass Progress(total: int, done: int, current: str)`; `@dataclass RunResult(status="ok", message="", new=0, changed=0, deleted=0, failed=0)`, Status `ok | ok_with_errors | failed`; `remote_path(root: str, src: Source, relpath: str) -> str`; `run_backup(cfg, db, client, log, on_progress=None, now: datetime | None = None) -> RunResult`; intern `_check_sources(cfg) -> str | None` (Fehlertext oder `None`; ein Test ersetzt sie).
 
 - [ ] **Step 1: Failing Tests schreiben**
 
 `tests/test_engine.py`:
 
 ```python
-import json
 import logging
 import os
-from datetime import date
-from pathlib import Path
+from datetime import datetime
 
 import pytest
 
-import protonback.engine as engine
+from protonback import engine
 from protonback.config import Config, Source
 from protonback.db import Database
 from protonback.engine import run_backup
-from protonback.proton import ProtonClient
+from protonback.proton import ProtonClient, ProtonError
 
-FAKE = str(Path(__file__).parent / "fakes" / "proton-drive")
-LOG = logging.getLogger("test-engine")
+LOG = logging.getLogger("test")
+NOW = datetime(2026, 12, 23, 3, 0, 0)
+NAS = "/my-files/backup/nas/docs"
+ARCHIV = "/my-files/backup/archive"
 
 
-@pytest.fixture(autouse=True)
-def fast_retries(monkeypatch):
+class Env:
+    def __init__(self, tmp_path, remote):
+        self.src = tmp_path / "quelle"
+        (self.src / "sub").mkdir(parents=True)
+        (self.src / "a.txt").write_text("hallo")
+        (self.src / "sub" / "b.txt").write_text("welt")
+        self.cfg = Config(sources=[Source("docs", str(self.src), "docs", require_mount=False)])
+        self.db = Database(tmp_path / "index.sqlite")
+        self.remote = remote
+
+    def run(self, **kwargs):
+        return run_backup(self.cfg, self.db, ProtonClient(), LOG, **({"now": NOW} | kwargs))
+
+    def change(self, name, text):
+        f = self.src / name
+        f.write_text(text)
+        os.utime(f, ns=(0, f.stat().st_mtime_ns + 10**10))
+
+
+@pytest.fixture
+def env(tmp_path, remote, monkeypatch):
     monkeypatch.setattr(engine, "RETRY_SLEEP", 0.0)
+    return Env(tmp_path, remote)
 
 
-@pytest.fixture
-def remote(tmp_path, monkeypatch):
-    state = tmp_path / "remote.json"
-    state.write_text(json.dumps({"logged_in": True, "files": {}}))
-    monkeypatch.setenv("FAKE_REMOTE", str(state))
-    return state
+def test_first_run_creates_folders_and_uploads(env):
+    result = env.run()
+    assert (result.status, result.new) == ("ok", 2)
+    assert set(env.remote.files) == {f"{NAS}/a.txt", f"{NAS}/sub/b.txt"}
+    assert set(env.db.entries("docs")) == {"a.txt", "sub/b.txt"}
 
 
-def remote_files(remote):
-    return json.loads(remote.read_text())["files"]
+def test_second_run_does_nothing(env):
+    env.run()
+    result = env.run()
+    assert (result.new, result.changed, result.deleted, result.failed) == (0, 0, 0, 0)
 
 
-def patch_remote(remote, **kwargs):
-    state = json.loads(remote.read_text())
-    state.update(kwargs)
-    remote.write_text(json.dumps(state))
+def test_changed_file_becomes_new_version_without_archive(env):
+    env.run()
+    env.change("a.txt", "neu")
+    assert env.run().changed == 1
+    assert env.remote.files[f"{NAS}/a.txt"] == ["hallo", "neu"]
+    assert ARCHIV not in env.remote.folders
 
 
-@pytest.fixture
-def setup(tmp_path, remote):
-    src_dir = tmp_path / "quelle"
-    src_dir.mkdir()
-    (src_dir / "a.txt").write_text("hallo")
-    (src_dir / "sub").mkdir()
-    (src_dir / "sub" / "b.txt").write_text("welt")
-    cfg = Config(
-        remote_root="/backup/nas",
-        archive_root="/backup/archive",
-        sources=[Source("docs", str(src_dir), "docs", require_mount=False)],
-    )
-    db = Database(tmp_path / "index.sqlite")
-    client = ProtonClient(binary=FAKE)
-    return cfg, db, client, src_dir
+def test_deleted_file_moves_to_archive_with_all_versions(env):
+    env.run()
+    env.change("sub/b.txt", "neu")
+    env.run()
+    (env.src / "sub" / "b.txt").unlink()
+    assert env.run().deleted == 1
+    assert env.remote.files[f"{ARCHIV}/2026-12-23_03-00-00/docs/sub/b.txt"] == ["welt", "neu"]
+    assert f"{NAS}/sub/b.txt" not in env.remote.files
+    assert "sub/b.txt" not in env.db.entries("docs")
 
 
-def test_first_run_uploads_everything(setup, remote):
-    cfg, db, client, src_dir = setup
-    result = run_backup(cfg, db, client, LOG)
-    assert result.status == "ok"
-    assert result.new == 2
-    assert "/backup/nas/docs/a.txt" in remote_files(remote)
-    assert "/backup/nas/docs/sub/b.txt" in remote_files(remote)
-    assert set(db.entries("docs")) == {"a.txt", "sub/b.txt"}
+def test_failed_archiving_keeps_file_and_index(env):
+    env.run()
+    (env.src / "a.txt").unlink()
+    env.remote.patch(fail={"move": 99})
+    result = env.run()
+    assert (result.status, result.failed, result.deleted) == ("ok_with_errors", 1, 0)
+    assert f"{NAS}/a.txt" in env.remote.files
+    assert "a.txt" in env.db.entries("docs")
+    env.remote.patch(fail={})
+    assert env.run().deleted == 1
 
 
-def test_second_run_without_changes_does_nothing(setup, remote):
-    cfg, db, client, _ = setup
-    run_backup(cfg, db, client, LOG)
-    result = run_backup(cfg, db, client, LOG)
-    assert result.status == "ok"
-    assert result.new == 0 and result.changed == 0 and result.deleted == 0
+def test_deleted_file_already_missing_in_cloud_is_deindexed(env):
+    env.run()
+    (env.src / "a.txt").unlink()
+    env.remote.patch(files={f"{NAS}/sub/b.txt": ["welt"]})
+    assert env.run().status == "ok"
+    assert "a.txt" not in env.db.entries("docs")
 
 
-def test_changed_file_is_archived_then_replaced(setup, remote):
-    cfg, db, client, src_dir = setup
-    run_backup(cfg, db, client, LOG)
-    f = src_dir / "a.txt"
-    f.write_text("neuer inhalt")
-    os.utime(f, ns=(f.stat().st_atime_ns, f.stat().st_mtime_ns + 10_000_000_000))
-    result = run_backup(cfg, db, client, LOG, today=date(2026, 7, 12))
-    assert result.changed == 1
-    files = remote_files(remote)
-    assert files["/backup/nas/docs/a.txt"]["content"] == "neuer inhalt"
-    assert "/backup/archive/2026-07-12/docs/a.txt" in files
+def test_missing_mount_aborts_before_any_change(env):
+    env.cfg.sources[0].require_mount = True
+    result = env.run()
+    assert result.status == "failed" and "Mount fehlt" in result.message
+    assert env.remote.files == {}
 
 
-def test_deleted_file_is_archived_and_deindexed(setup, remote):
-    cfg, db, client, src_dir = setup
-    run_backup(cfg, db, client, LOG)
-    (src_dir / "a.txt").unlink()
-    result = run_backup(cfg, db, client, LOG, today=date(2026, 7, 12))
-    assert result.deleted == 1
-    files = remote_files(remote)
-    assert "/backup/nas/docs/a.txt" not in files
-    assert "/backup/archive/2026-07-12/docs/a.txt" in files
-    assert "a.txt" not in db.entries("docs")
+def test_empty_source_with_index_aborts(env):
+    env.run()
+    (env.src / "a.txt").unlink()
+    (env.src / "sub" / "b.txt").unlink()
+    result = env.run()
+    assert result.status == "failed" and "leer" in result.message
+    assert len(env.remote.files) == 2
 
 
-def test_missing_mount_aborts_without_remote_changes(tmp_path, remote):
-    src_dir = tmp_path / "kein-mount"
-    src_dir.mkdir()
-    (src_dir / "x.txt").write_text("x")
-    cfg = Config(sources=[Source("docs", str(src_dir), "docs", require_mount=True)])
-    db = Database(tmp_path / "index.sqlite")
-    result = run_backup(cfg, db, ProtonClient(binary=FAKE), LOG)
-    assert result.status == "failed"
-    assert "Mount fehlt" in result.message
-    assert remote_files(remote) == {}
+def test_unreadable_folder_aborts(env):
+    env.run()
+    (env.src / "sub").chmod(0)
+    try:
+        result = env.run()
+    finally:
+        (env.src / "sub").chmod(0o755)
+    assert result.status == "failed" and "nicht lesbar" in result.message
+    assert len(env.remote.files) == 2
 
 
-def test_expired_session_aborts(setup, remote):
-    cfg, db, client, _ = setup
-    patch_remote(remote, logged_in=False)
-    result = run_backup(cfg, db, client, LOG)
-    assert result.status == "failed"
-    assert "Anmeldung" in result.message
+def test_mount_lost_during_scan_aborts(env, monkeypatch):
+    env.run()
+    answers = iter([None, "Mount fehlt: /x"])
+    monkeypatch.setattr(engine, "_check_sources", lambda cfg: next(answers))
+    monkeypatch.setattr(engine, "scan_source", lambda root: {"a.txt": env.db.entries("docs")["a.txt"]})
+    assert env.run().status == "failed"
+    assert len(env.remote.files) == 2
 
 
-def test_upload_retry_then_success(setup, remote):
-    cfg, db, client, _ = setup
-    patch_remote(remote, fail_uploads=1)
-    result = run_backup(cfg, db, client, LOG)
-    assert result.status == "ok"
-    assert result.new == 2
+def test_expired_session_and_network_error_abort(env, monkeypatch):
+    env.remote.patch(logged_in=False)
+    assert "Anmeldung" in env.run().message
+
+    def offline(self):
+        raise ProtonError("fetch failed")
+
+    monkeypatch.setattr(ProtonClient, "check_session", offline)
+    result = env.run()
+    assert result.status == "failed" and "nicht erreichbar" in result.message
 
 
-def test_permanent_upload_failure_marks_run(setup, remote):
-    cfg, db, client, _ = setup
-    patch_remote(remote, fail_uploads=99)
-    result = run_backup(cfg, db, client, LOG)
-    assert result.status == "ok_with_errors"
-    assert result.failed == 2
-    # nächster Lauf holt die Dateien nach
-    patch_remote(remote, fail_uploads=0)
-    result2 = run_backup(cfg, db, client, LOG)
-    assert result2.status == "ok"
-    assert result2.new == 2
+def test_upload_retries_then_reports_failure_and_catches_up(env):
+    env.remote.patch(fail={"upload": 1})
+    assert env.run().status == "ok"
+    env.change("a.txt", "neu")
+    env.remote.patch(fail={"upload": 99})
+    assert (env.run().failed, env.remote.files[f"{NAS}/a.txt"]) == (1, ["hallo"])
+    env.remote.patch(fail={})
+    assert env.run().changed == 1
 
 
-def test_move_unsupported_uses_fallback_for_deletions(setup, remote):
-    cfg, db, client, src_dir = setup
-    run_backup(cfg, db, client, LOG)
-    patch_remote(remote, no_move=True)
-    (src_dir / "a.txt").unlink()
-    result = run_backup(cfg, db, client, LOG, today=date(2026, 7, 12))
-    assert result.deleted == 1
-    files = remote_files(remote)
-    assert "/backup/archive/2026-07-12/docs/a.txt" in files
-    assert "/backup/nas/docs/a.txt" not in files
+@pytest.mark.parametrize("keep_days, survivors", [(90, ["2026-12-01_03-00-00", "notizen"]),
+                                                  (0, ["2026-01-01_03-00-00", "2026-12-01_03-00-00", "notizen"])])
+def test_retention(env, keep_days, survivors):
+    names = ["2026-01-01_03-00-00", "2026-12-01_03-00-00", "notizen"]
+    env.remote.patch(folders=["/my-files", "/my-files/backup", ARCHIV, *(f"{ARCHIV}/{n}" for n in names)])
+    env.cfg.archive_keep_days = keep_days
+    env.run()
+    assert sorted(f.rsplit("/", 1)[1] for f in env.remote.folders if f.startswith(ARCHIV + "/")) == survivors
 
 
-def test_move_unsupported_changed_overwrites_without_archive(setup, remote):
-    cfg, db, client, src_dir = setup
-    run_backup(cfg, db, client, LOG)
-    patch_remote(remote, no_move=True)
-    f = src_dir / "a.txt"
-    f.write_text("neu")
-    os.utime(f, ns=(f.stat().st_atime_ns, f.stat().st_mtime_ns + 10_000_000_000))
-    result = run_backup(cfg, db, client, LOG, today=date(2026, 7, 12))
-    assert result.changed == 1
-    files = remote_files(remote)
-    assert files["/backup/nas/docs/a.txt"]["content"] == "neu"
-    assert "/backup/archive/2026-07-12/docs/a.txt" not in files
-
-
-def test_archive_retention_deletes_old_days(setup, remote):
-    cfg, db, client, _ = setup
-    state = json.loads(remote.read_text())
-    state["files"]["/backup/archive/2020-01-01/docs/alt.txt"] = {"size": 1, "content": "x"}
-    state["files"]["/backup/archive/2026-07-01/docs/frisch.txt"] = {"size": 1, "content": "y"}
-    remote.write_text(json.dumps(state))
-    run_backup(cfg, db, client, LOG, today=date(2026, 7, 12))
-    files = remote_files(remote)
-    assert "/backup/archive/2020-01-01/docs/alt.txt" not in files
-    assert "/backup/archive/2026-07-01/docs/frisch.txt" in files
-
-
-def test_progress_callback_reports_totals(setup, remote):
-    cfg, db, client, _ = setup
+def test_progress_reports_start_and_end(env):
     seen = []
-    run_backup(cfg, db, client, LOG, on_progress=seen.append)
-    assert seen[0].total == 2
-    assert seen[-1].done == 2
+    env.run(on_progress=seen.append)
+    assert (seen[0].total, seen[0].done, seen[-1].done) == (2, 0, 2)
 ```
 
-- [ ] **Step 2: Tests laufen lassen — müssen fehlschlagen**
+- [ ] **Step 2: Tests laufen lassen**
 
 Run: `uv run pytest tests/test_engine.py -v`
-Expected: FAIL (`ModuleNotFoundError: protonback.engine`)
+Expected: FAIL — `ImportError` für `protonback.engine`
 
-- [ ] **Step 3: Implementierung**
+- [ ] **Step 3: `protonback/engine.py` implementieren**
 
-`protonback/engine.py`:
+Reihenfolge in `run_backup`:
 
-```python
-from __future__ import annotations
+1. `_check_sources`: Ordner vorhanden, sonst „Quelle fehlt: …"; bei `require_mount` ein Mount, sonst „Mount fehlt: …". Danach `check_session`: „Proton-Anmeldung abgelaufen — bitte neu anmelden." oder bei `ProtonError` „Proton nicht erreichbar: …".
+2. Alle Quellen scannen. `OSError` → „Quelle nicht lesbar: …"; Scan leer, Index aber gefüllt → „Quelle ist leer, Abbruch zur Sicherheit: …".
+3. `_check_sources` ein zweites Mal. Bis hierher endet jeder Fehler mit `RunResult("failed", …)`, ohne die Cloud zu ändern.
+4. Erst alle Löschungen, dann neue und geänderte Dateien. Nach jeder Datei Index und Zähler aktualisieren.
+   - Löschung: Fehlt die Datei in der Cloud schon, nur warnen und aus dem Index nehmen. Sonst `ensure_folder(<archive_dir>/<quelle>/<unterordner>)`, dann `move`.
+   - Upload: `ensure_folder`, dann `upload`. In den Index kommt der `FileStat` aus dem **Scan**, damit eine Änderung während des Uploads beim nächsten Lauf auffällt.
+   - Beides mit `RETRIES` Versuchen und Pause `RETRY_SLEEP * versuch`; `AuthError` und `NotFoundError` nicht wiederholen. `AuthError` beendet den Lauf („Proton-Anmeldung während des Laufs abgelaufen."), jeder andere `ProtonError` zählt als `failed`.
+5. Aufräumen, außer bei `archive_keep_days == 0`: Ordner unter `archive_root`, deren Name `ARCHIVE_FORMAT` entspricht und die älter als die Frist sind, mit `trash` entfernen. Andere Namen nie anfassen. Fehlendes `archive_root` ist kein Fehler, andere Fehler nur als Warnung loggen.
 
-import logging
-import os
-import tempfile
-import time
-from dataclasses import dataclass
-from datetime import date, timedelta
-from pathlib import Path
-from typing import Callable
-
-from protonback.config import Config, Source
-from protonback.db import Database
-from protonback.diff import FileStat, archive_dir, compute_diff, scan_source
-from protonback.proton import (
-    AuthError,
-    NotFoundError,
-    ProtonClient,
-    ProtonError,
-    UnsupportedOperation,
-)
-
-RETRIES = 3
-RETRY_SLEEP = 2.0
-
-
-@dataclass
-class Progress:
-    total: int
-    done: int
-    current: str
-
-
-@dataclass
-class RunResult:
-    status: str = "ok"  # ok | ok_with_errors | failed
-    message: str = ""
-    new: int = 0
-    changed: int = 0
-    deleted: int = 0
-    failed: int = 0
-
-
-def run_backup(
-    cfg: Config,
-    db: Database,
-    client: ProtonClient,
-    log: logging.Logger,
-    on_progress: Callable[[Progress], None] | None = None,
-    today: date | None = None,
-) -> RunResult:
-    today = today or date.today()
-
-    # Preflight: keinerlei Remote-Änderungen, wenn etwas nicht stimmt
-    for src in cfg.sources:
-        if not Path(src.local_path).is_dir():
-            return RunResult("failed", f"Quelle fehlt: {src.local_path}")
-        if src.require_mount and not os.path.ismount(src.local_path):
-            return RunResult("failed", f"Mount fehlt: {src.local_path}")
-    if not client.check_session():
-        return RunResult("failed", "Proton-Anmeldung abgelaufen — bitte neu anmelden.")
-
-    work: list[tuple[Source, str, str]] = []
-    scans: dict[str, dict[str, FileStat]] = {}
-    for src in cfg.sources:
-        local = scan_source(Path(src.local_path))
-        scans[src.name] = local
-        d = compute_diff(local, db.entries(src.name))
-        work += [(src, "new", rp) for rp in d.new]
-        work += [(src, "changed", rp) for rp in d.changed]
-        work += [(src, "deleted", rp) for rp in d.deleted]
-
-    result = RunResult()
-    arch_root = archive_dir(cfg.archive_root, today)
-    total = len(work)
-    log.info("Lauf startet: %d Aufgabe(n)", total)
-
-    for done, (src, kind, rp) in enumerate(work, start=1):
-        if on_progress:
-            on_progress(Progress(total, done - 1, f"{src.name}/{rp}"))
-        remote_file = _remote_path(cfg.remote_root, src, rp)
-        arch_target_dir = _remote_path(arch_root, src, rp).rsplit("/", 1)[0]
-        try:
-            moved = False
-            if kind in ("changed", "deleted"):
-                moved = _archive(client, remote_file, arch_target_dir, kind, log)
-            if kind == "deleted":
-                if not moved:
-                    try:
-                        _with_retries(lambda: client.delete(remote_file), log, remote_file)
-                    except NotFoundError:
-                        pass  # remote schon weg — Ziel erreicht
-                db.remove_file(src.name, rp)
-                result.deleted += 1
-                log.info("Gelöscht (archiviert): %s", remote_file)
-            else:
-                local_file = Path(src.local_path) / rp
-                remote_dir = remote_file.rsplit("/", 1)[0]
-                _with_retries(lambda: client.upload(local_file, remote_dir), log, rp)
-                db.upsert_file(src.name, rp, scans[src.name][rp])
-                setattr(result, kind, getattr(result, kind) + 1)
-                log.info("Hochgeladen (%s): %s", kind, remote_file)
-        except AuthError:
-            result.status = "failed"
-            result.message = "Proton-Anmeldung während des Laufs abgelaufen."
-            return result
-        except ProtonError as exc:
-            log.error("Dauerhaft fehlgeschlagen: %s (%s)", rp, exc)
-            result.failed += 1
-
-    if on_progress:
-        on_progress(Progress(total, total, ""))
-
-    _cleanup_archive(cfg, client, today, log)
-
-    if result.failed:
-        result.status = "ok_with_errors"
-        result.message = (
-            f"{result.failed} Datei(en) fehlgeschlagen — nächster Lauf versucht es erneut."
-        )
-    return result
-
-
-def _remote_path(root: str, src: Source, relpath: str) -> str:
-    return "/".join([root.rstrip("/"), src.remote_path.strip("/"), relpath])
-
-
-def _with_retries(fn: Callable[[], None], log: logging.Logger, desc: str) -> None:
-    last: ProtonError | None = None
-    for attempt in range(1, RETRIES + 1):
-        try:
-            fn()
-            return
-        except (AuthError, UnsupportedOperation, NotFoundError):
-            raise
-        except ProtonError as exc:
-            last = exc
-            log.warning("Versuch %d/%d für %s fehlgeschlagen: %s", attempt, RETRIES, desc, exc)
-            time.sleep(min(RETRY_SLEEP * attempt, 10))
-    raise last
-
-
-def _archive(
-    client: ProtonClient,
-    remote_file: str,
-    archive_target_dir: str,
-    kind: str,
-    log: logging.Logger,
-) -> bool:
-    """Sichert die Remote-Datei ins Archiv. True, wenn das Original dabei entfernt wurde."""
-    try:
-        _with_retries(lambda: client.move(remote_file, archive_target_dir), log, remote_file)
-        return True
-    except UnsupportedOperation:
-        pass  # CLI kann kein move — Fallback unten
-    except (NotFoundError, ProtonError) as exc:
-        log.warning("Archivieren übersprungen für %s: %s", remote_file, exc)
-        return False
-    if kind == "deleted":
-        # Fallback laut Spec: herunterladen, ins Archiv hochladen; Original löscht der Aufrufer
-        try:
-            with tempfile.TemporaryDirectory() as td:
-                client.download(remote_file, Path(td))
-                files = list(Path(td).iterdir())
-                if files:
-                    client.upload(files[0], archive_target_dir)
-        except ProtonError as exc:
-            log.warning("Fallback-Archivierung fehlgeschlagen für %s: %s", remote_file, exc)
-    # kind == "changed": Ohne move ist kein Archiv möglich — Upload überschreibt direkt
-    return False
-
-
-def _cleanup_archive(
-    cfg: Config, client: ProtonClient, today: date, log: logging.Logger
-) -> None:
-    cutoff = today - timedelta(days=cfg.archive_keep_days)
-    try:
-        for entry in client.list(cfg.archive_root):
-            if not entry.is_dir:
-                continue
-            try:
-                day = date.fromisoformat(entry.name)
-            except ValueError:
-                continue
-            if day < cutoff:
-                client.delete(entry.path)
-                log.info("Altes Archiv gelöscht: %s", entry.path)
-    except ProtonError as exc:
-        log.warning("Archiv-Aufräumen übersprungen: %s", exc)
-```
-
-- [ ] **Step 4: Tests laufen lassen — müssen bestehen**
+- [ ] **Step 4: Tests laufen lassen**
 
 Run: `uv run pytest tests/test_engine.py -v`
-Expected: alle PASS (12 Tests)
-
-- [ ] **Step 5: Gesamte Suite prüfen und committen**
-
-Run: `uv run pytest -q`
 Expected: alle PASS
+
+- [ ] **Step 5: Commit**
 
 ```bash
 git add protonback/engine.py tests/test_engine.py
-git commit -m "feat: Backup-Engine (Preflight, Diff, Archiv, Retries, Retention)"
+git commit -m "feat: Backup-Engine mit Versionen und Archiv"
 ```
 
 ---
 
-### Task 8: CLI-Einstieg `protonback run` (Logging, Lock, notify-send)
+### Task 9: Befehl `protonback run`
 
 **Files:**
-- Create: `protonback/__main__.py`
+- Create: `protonback/runner.py`, `protonback/__main__.py`
 - Test: `tests/test_main.py`
 
 **Interfaces:**
-- Consumes: `config.load/state_dir` (Task 3), `Database`, `RunLock`, `AlreadyRunning` (Task 4), `run_backup` (Task 7), `ProtonClient` (Task 6).
-- Produces: `main(argv=None) -> int` (Script-Entry aus Task 1); `protonback run` = headless Lauf mit Log-Datei `logs/run-<ts>.log`, Exit 0 bei „ok", sonst 1; `protonback` ohne Argument / `protonback tui` startet die TUI (Import erst in Task 10 vorhanden — bis dahin bricht nur der tui-Pfad, der run-Pfad muss funktionieren).
+- Consumes: `run_backup`, `RunLock`, `AlreadyRunning`, `Database`, `config.validate`.
+- Produces: `runner.execute_run(cfg, db, client, *, console: bool = False, on_start: Callable[[Path], None] | None = None, on_progress: Callable[[Progress], None] | None = None) -> RunResult` (wirft `AlreadyRunning`; auch die TUI nutzt sie); `main(argv: list[str] | None = None) -> int`; `notify(body: str) -> None`.
 
 - [ ] **Step 1: Failing Tests schreiben**
 
 `tests/test_main.py`:
 
 ```python
-import json
 from pathlib import Path
 
 import pytest
 
-import protonback.__main__ as main_mod
-
-FAKE = str(Path(__file__).parent / "fakes" / "proton-drive")
+from protonback import __main__ as cli
+from protonback import config, runner
+from protonback.config import Config, Source
+from protonback.db import Database, RunLock
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("PROTONBACK_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("PROTONBACK_STATE_DIR", str(tmp_path / "state"))
-    state = tmp_path / "remote.json"
-    state.write_text(json.dumps({"logged_in": True, "files": {}}))
-    monkeypatch.setenv("FAKE_REMOTE", str(state))
-    # echte CLI durch Fake ersetzen
-    monkeypatch.setattr(main_mod, "ProtonClient", lambda: main_mod._real_client(FAKE))
-    return tmp_path, state
+def notes(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "notify", seen.append)
+    return seen
 
 
-def write_config(tmp_path, src_dir):
-    from protonback import config
-    from protonback.config import Config, Source
-    cfg = Config(
-        remote_root="/backup/nas",
-        archive_root="/backup/archive",
-        sources=[Source("docs", str(src_dir), "docs", require_mount=False)],
-    )
-    config.save(cfg)
-    return cfg
-
-
-def test_run_without_config_returns_error(env, capsys):
-    assert main_mod.main(["run"]) == 1
-    assert "Keine Quellen" in capsys.readouterr().err
-
-
-def test_run_uploads_and_records_run(env):
-    tmp_path, state = env
+@pytest.fixture
+def source(tmp_path, remote, notes):
     src = tmp_path / "quelle"
     src.mkdir()
     (src / "a.txt").write_text("hi")
-    write_config(tmp_path, src)
-    assert main_mod.main(["run"]) == 0
-    files = json.loads(state.read_text())["files"]
-    assert "/backup/nas/docs/a.txt" in files
-    from protonback import config
-    from protonback.db import Database
-    db = Database(config.state_dir() / "index.sqlite")
-    runs = db.last_runs()
-    assert runs[0].status == "ok"
-    assert runs[0].new_count == 1
-    assert Path(runs[0].log_path).exists()
+    config.save(Config(sources=[Source("docs", str(src), "docs", require_mount=False)]))
+    return src
 
 
-def test_run_failed_returns_exit_1(env):
-    tmp_path, state = env
-    src = tmp_path / "quelle"
-    src.mkdir()
-    write_config(tmp_path, src)
-    state.write_text(json.dumps({"logged_in": False, "files": {}}))
-    assert main_mod.main(["run"]) == 1
+def last_run():
+    return Database(config.state_dir() / "index.sqlite").last_runs()[0]
+
+
+def test_run_uploads_and_records(source, remote, notes):
+    assert cli.main(["run"]) == 0
+    assert "/my-files/backup/nas/docs/a.txt" in remote.files
+    assert (last_run().status, last_run().new_count) == ("ok", 1)
+    assert "Lauf beendet: ok" in Path(last_run().log_path).read_text()
+    assert notes == []
+
+
+def test_failed_run_returns_1_and_notifies(source, remote, notes):
+    remote.patch(logged_in=False)
+    assert cli.main(["run"]) == 1
+    assert last_run().status == "failed"
+    assert "Anmeldung" in notes[0]
+
+
+def test_crash_is_recorded_as_failed(source, monkeypatch):
+    def crash(*args, **kwargs):
+        raise RuntimeError("bumm")
+
+    monkeypatch.setattr(runner, "run_backup", crash)
+    assert cli.main(["run"]) == 1
+    assert (last_run().status, last_run().message) == ("failed", "Unerwarteter Fehler: bumm")
+
+
+def test_parallel_run_is_rejected(source, capsys):
+    with RunLock(config.state_dir() / "run.lock"):
+        assert cli.main(["run"]) == 1
+    assert "bereits aktiv" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("text, message", [
+    ("", "Keine Quellen"),
+    ("kaputt = = 1", "Konfiguration ungültig"),
+    ('[[sources]]\nname = "x"\n', "Konfiguration ungültig"),
+])
+def test_bad_config_is_explained(capsys, text, message):
+    config.config_path().parent.mkdir(parents=True)
+    config.config_path().write_text(text)
+    assert cli.main(["run"]) == 1
+    assert message in capsys.readouterr().err
 ```
 
-- [ ] **Step 2: Tests laufen lassen — müssen fehlschlagen**
+- [ ] **Step 2: Tests laufen lassen**
 
 Run: `uv run pytest tests/test_main.py -v`
-Expected: FAIL (`ModuleNotFoundError: protonback.__main__`)
+Expected: FAIL — `ImportError` für `protonback.__main__`
 
-- [ ] **Step 3: Implementierung**
+- [ ] **Step 3: Implementieren**
 
-`protonback/__main__.py`:
+- `execute_run`: unter `RunLock(state_dir/run.lock)` zuerst `abort_stale_runs`, dann Log `logs/run-JJJJMMTT-HHMMSS.log` (UTF-8, bei `console` zusätzlich stderr), `start_run`, `on_start(log_path)`, `run_backup`, `finish_run`. Jede unerwartete Ausnahme wird mit Traceback geloggt und zu `RunResult("failed", "Unerwarteter Fehler: …")`. Letzte Logzeile: `Lauf beendet: <status> — …` mit allen Zählern.
+- `main`: Ohne Befehl Hilfe zeigen und 2 zurückgeben. Sonst Config laden und prüfen; `ValueError` und `TypeError` → „Konfiguration ungültig (<pfad>): …", keine Quellen → „Keine Quellen konfiguriert: <pfad>", beides auf stderr mit Exit 1. `run` liefert 0 nur bei Status `ok`, sonst `notify` und 1; bei `AlreadyRunning` nur die Meldung und 1.
+- `notify`: `notify-send --app-name=protonback protonback <body>`, Fehler ignorieren.
 
-```python
-from __future__ import annotations
+- [ ] **Step 4: Gesamte Suite laufen lassen**
 
-import argparse
-import logging
-import subprocess
-import sys
-from datetime import datetime
-
-from protonback import config
-from protonback.db import AlreadyRunning, Database, RunLock
-from protonback.engine import run_backup
-from protonback.proton import ProtonClient as _RealProtonClient
-
-
-def _real_client(binary: str = "proton-drive") -> _RealProtonClient:
-    return _RealProtonClient(binary=binary)
-
-
-def ProtonClient() -> _RealProtonClient:  # in Tests monkeypatch-bar
-    return _real_client()
-
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="protonback", description="NAS→Proton-Drive-Backup mit Terminal-UI"
-    )
-    sub = parser.add_subparsers(dest="command")
-    sub.add_parser("run", help="Backup jetzt ausführen (headless, für systemd)")
-    sub.add_parser("tui", help="Terminal-Oberfläche starten (Standard)")
-    args = parser.parse_args(argv)
-    if args.command == "run":
-        return run_command()
-    from protonback.tui.app import ProtonbackApp
-
-    ProtonbackApp().run()
-    return 0
-
-
-def run_command() -> int:
-    cfg = config.load()
-    if not cfg.sources:
-        print("Keine Quellen konfiguriert — erst `protonback tui` ausführen.", file=sys.stderr)
-        return 1
-    state = config.state_dir()
-    logs = state / "logs"
-    logs.mkdir(parents=True, exist_ok=True)
-    log_path = logs / f"run-{datetime.now():%Y%m%d-%H%M%S}.log"
-
-    log = logging.getLogger("protonback")
-    log.setLevel(logging.INFO)
-    log.handlers.clear()
-    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s")
-    for handler in (logging.FileHandler(log_path), logging.StreamHandler(sys.stderr)):
-        handler.setFormatter(fmt)
-        log.addHandler(handler)
-
-    db = Database(state / "index.sqlite")
-    try:
-        with RunLock(state / "run.lock"):
-            run_id = db.start_run(str(log_path))
-            result = run_backup(cfg, db, ProtonClient(), log)
-            db.finish_run(
-                run_id,
-                result.status,
-                new=result.new,
-                changed=result.changed,
-                deleted=result.deleted,
-                failed=result.failed,
-                message=result.message,
-            )
-    except AlreadyRunning:
-        print("Ein Backup-Lauf ist bereits aktiv.", file=sys.stderr)
-        return 1
-
-    log.info(
-        "Lauf beendet: %s (%d neu, %d geändert, %d gelöscht, %d fehlgeschlagen)",
-        result.status, result.new, result.changed, result.deleted, result.failed,
-    )
-    if result.status != "ok":
-        _notify("protonback", f"Backup: {result.status} — {result.message}")
-    return 0 if result.status == "ok" else 1
-
-
-def _notify(title: str, body: str) -> None:
-    try:
-        subprocess.run(
-            ["notify-send", "--app-name=protonback", title, body],
-            check=False, timeout=10,
-        )
-    except OSError:
-        pass
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
-```
-
-- [ ] **Step 4: Tests laufen lassen — müssen bestehen**
-
-Run: `uv run pytest tests/test_main.py -v`
+Run: `uv run pytest -q`
 Expected: alle PASS
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add protonback/__main__.py tests/test_main.py
-git commit -m "feat: headless CLI-Einstieg protonback run"
+git add protonback/runner.py protonback/__main__.py tests/test_main.py
+git commit -m "feat: Befehl protonback run mit Log, Historie und Benachrichtigung"
 ```
 
 ---
 
-### Task 9: scheduler.py (systemd-User-Units)
+### Task 10: systemd-Timer und Befehl `protonback timer`
 
 **Files:**
 - Create: `protonback/scheduler.py`
-- Test: `tests/test_scheduler.py`
+- Modify: `protonback/__main__.py`
+- Test: `tests/test_scheduler.py`, `tests/test_main.py`
 
 **Interfaces:**
-- Produces: `systemd_dir() -> Path` (Override via `PROTONBACK_SYSTEMD_DIR`), `write_units(schedule: str, exec_start: str | None = None) -> tuple[Path, Path]`, `install(schedule: str) -> None` (schreibt Units + `systemctl --user daemon-reload` + `enable --now protonback.timer`; wirft `subprocess.CalledProcessError` bei systemctl-Fehler — Aufrufer fängt das).
+- Produces: `systemd_dir() -> Path`, `exec_start() -> str`, `write_units(schedule: str) -> tuple[Path, Path]`, `install(schedule: str) -> None` (`ValueError` bei ungültigem Zeitplan, `CalledProcessError` bei systemctl-Fehlern), `next_run() -> str | None`.
 
 - [ ] **Step 1: Failing Tests schreiben**
 
 `tests/test_scheduler.py`:
 
 ```python
+import subprocess
+
 import pytest
 
 from protonback import scheduler
 
 
-@pytest.fixture(autouse=True)
-def isolated_systemd(tmp_path, monkeypatch):
-    monkeypatch.setenv("PROTONBACK_SYSTEMD_DIR", str(tmp_path / "systemd"))
-    return tmp_path
+@pytest.fixture
+def calls(monkeypatch):
+    seen = []
+
+    def fake_run(args, **kwargs):
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 1 if "quatsch" in args else 0, "", "")
+
+    monkeypatch.setattr(scheduler.subprocess, "run", fake_run)
+    return seen
 
 
-def test_write_units_creates_service_and_timer(tmp_path):
-    service, timer = scheduler.write_units("*-*-* 03:00:00", exec_start="/usr/bin/protonback run")
-    assert service.name == "protonback.service"
-    assert timer.name == "protonback.timer"
-    assert "ExecStart=/usr/bin/protonback run" in service.read_text()
-    timer_text = timer.read_text()
-    assert "OnCalendar=*-*-* 03:00:00" in timer_text
-    assert "Persistent=true" in timer_text
-    assert "WantedBy=timers.target" in timer_text
+def test_write_units(monkeypatch):
+    monkeypatch.setattr(scheduler.shutil, "which", lambda _: "/opt/mit leer/protonback")
+    service, timer = scheduler.write_units("*-*-* 03:00:00")
+    assert 'ExecStart="/opt/mit leer/protonback" run' in service.read_text()
+    assert "Restart=on-failure" in service.read_text()
+    assert "OnCalendar=*-*-* 03:00:00" in timer.read_text()
+    assert "Persistent=true" in timer.read_text()
 
 
-def test_default_exec_start_falls_back_to_module(monkeypatch):
+def test_exec_start_falls_back_to_module(monkeypatch):
     monkeypatch.setattr(scheduler.shutil, "which", lambda _: None)
-    assert scheduler.default_exec_start().endswith("-m protonback run")
+    assert scheduler.exec_start().endswith('" -m protonback run')
+
+
+def test_install_restarts_timer_so_new_schedule_applies(calls):
+    scheduler.install("*-*-* 04:00:00")
+    assert calls[1:] == [["systemctl", "--user", "daemon-reload"],
+                         ["systemctl", "--user", "enable", "protonback.timer"],
+                         ["systemctl", "--user", "restart", "protonback.timer"]]
+
+
+def test_install_rejects_invalid_schedule_before_writing(calls):
+    with pytest.raises(ValueError, match="Ungültiger Zeitplan"):
+        scheduler.install("quatsch")
+    assert not scheduler.systemd_dir().exists()
 ```
 
-- [ ] **Step 2: Tests laufen lassen — müssen fehlschlagen**
-
-Run: `uv run pytest tests/test_scheduler.py -v`
-Expected: FAIL (`ModuleNotFoundError: protonback.scheduler`)
-
-- [ ] **Step 3: Implementierung**
-
-`protonback/scheduler.py`:
+In `tests/test_main.py` ergänzen:
 
 ```python
-from __future__ import annotations
+def test_timer_installs_schedule_from_config(source, monkeypatch, capsys):
+    installed = []
+    monkeypatch.setattr(cli.scheduler, "install", installed.append)
+    monkeypatch.setattr(cli.scheduler, "next_run", lambda: "morgen")
+    assert cli.main(["timer"]) == 0
+    assert installed == ["*-*-* 03:00:00"]
+    assert "morgen" in capsys.readouterr().out
+```
 
-import os
-import shutil
-import subprocess
-import sys
-from pathlib import Path
+- [ ] **Step 2: Tests laufen lassen**
 
-SERVICE_TEMPLATE = """[Unit]
+Run: `uv run pytest tests/test_scheduler.py tests/test_main.py -v`
+Expected: FAIL — `protonback.scheduler` fehlt
+
+- [ ] **Step 3: Implementieren**
+
+`protonback.service`:
+
+```ini
+[Unit]
 Description=protonback Backup-Lauf
+StartLimitIntervalSec=2h
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
 ExecStart={exec_start}
-"""
+Restart=on-failure
+RestartSec=10min
+```
 
-TIMER_TEMPLATE = """[Unit]
+`protonback.timer`:
+
+```ini
+[Unit]
 Description=protonback Zeitplan
 
 [Timer]
@@ -1763,964 +885,400 @@ Persistent=true
 
 [Install]
 WantedBy=timers.target
-"""
-
-
-def systemd_dir() -> Path:
-    default = Path.home() / ".config" / "systemd" / "user"
-    return Path(os.environ.get("PROTONBACK_SYSTEMD_DIR", str(default)))
-
-
-def default_exec_start() -> str:
-    binary = shutil.which("protonback")
-    if binary:
-        return f"{binary} run"
-    return f"{sys.executable} -m protonback run"
-
-
-def write_units(schedule: str, exec_start: str | None = None) -> tuple[Path, Path]:
-    d = systemd_dir()
-    d.mkdir(parents=True, exist_ok=True)
-    service = d / "protonback.service"
-    timer = d / "protonback.timer"
-    service.write_text(SERVICE_TEMPLATE.format(exec_start=exec_start or default_exec_start()))
-    timer.write_text(TIMER_TEMPLATE.format(schedule=schedule))
-    return service, timer
-
-
-def install(schedule: str) -> None:
-    write_units(schedule)
-    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
-    subprocess.run(["systemctl", "--user", "enable", "--now", "protonback.timer"], check=True)
 ```
 
-- [ ] **Step 4: Tests laufen lassen — müssen bestehen**
+- `exec_start`: `"<pfad>" run` mit dem Pfad aus `shutil.which("protonback")`, sonst `"<sys.executable>" -m protonback run`. Pfade stehen in Anführungszeichen.
+- `install`: erst `systemd-analyze calendar <schedule>`; bei Exit ≠ 0 `ValueError("Ungültiger Zeitplan: …")`, ohne etwas zu schreiben. Dann Units schreiben, `daemon-reload`, `enable`, `restart`.
+- `next_run`: `systemctl --user show protonback.timer -p NextElapseUSecRealtime --value`, leer → `None`.
+- `protonback timer`: `install(cfg.schedule)`, dann „Timer aktiv, nächster Lauf: …"; Fehler als Meldung auf stderr mit Exit 1.
 
-Run: `uv run pytest tests/test_scheduler.py -v`
+- [ ] **Step 4: Tests laufen lassen, Units prüfen**
+
+Run: `uv run pytest -q`
 Expected: alle PASS
+
+Run: `D=$(mktemp -d) && PROTONBACK_SYSTEMD_DIR=$D uv run python -c "from protonback import scheduler; scheduler.write_units('*-*-* 03:00:00')" && systemd-analyze --user verify $D/protonback.service $D/protonback.timer`
+Expected: keine Ausgabe, Exit 0
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add protonback/scheduler.py tests/test_scheduler.py
-git commit -m "feat: systemd-User-Timer-Verwaltung"
+git add protonback tests
+git commit -m "feat: systemd-Timer über protonback timer"
 ```
 
 ---
 
-### Task 10: TUI-Grundgerüst + Übersicht-Tab
+### Task 11: README und Test am echten Konto
 
 **Files:**
-- Create: `protonback/tui/__init__.py` (leer)
-- Create: `protonback/tui/app.py`
-- Create: `protonback/tui/overview.py`
-- Create: `protonback/tui/runview.py` (Minimalversion; Live-Logik folgt in Task 12)
-- Create: `protonback/tui/sources.py` (Platzhalter-Panel; Inhalt folgt in Task 11)
-- Create: `protonback/tui/restore.py` (Platzhalter-Panel; Inhalt folgt in Task 13)
+- Create: `README.md`
+- Modify: `docs/proton-cli-findings.md`, `CLAUDE.md`
+
+**Vor Step 2 muss der Nutzer zustimmen.** Getestet wird nur unter `/my-files/protonback-test`. Vorhandene Cloud-Ordner, vor allem `/my-files/Backup`, und der Papierkorb bleiben unberührt.
+
+- [ ] **Step 1: README schreiben**
+
+Inhalt: Zweck; Voraussetzungen (gemountete Shares, `proton-drive` 0.9.0 angemeldet, uv); Installation mit `uv tool install .`; Befehle `run` und `timer`; `loginctl enable-linger $USER`, falls der Timer ohne offene Sitzung laufen soll; wo Historie und Logs liegen; Wiederherstellen per `proton-drive filesystem download`; die Grenzen aus der Spec. Zwei Punkte gut sichtbar:
+
+- Wie lange alte Versionen geänderter Dateien bleiben, bestimmt die Einstellung „Version history" im Proton-Konto (gratis höchstens 7 Tage).
+- Beispiel für `~/.config/protonback/config.toml`:
+
+```toml
+[general]
+remote_root = "/my-files/backup/nas"
+archive_root = "/my-files/backup/archive"
+archive_keep_days = 90            # 0 = Archiv nie aufräumen
+schedule = "*-*-* 03:00:00"
+
+[[sources]]
+name = "fotos"
+local_path = "/mnt/nas/fotos"     # muss ein Mount sein, sonst require_mount = false
+remote_path = "fotos"
+```
+
+- [ ] **Step 2: Testlauf mit eigener Config vorbereiten**
+
+`PROTONBACK_CONFIG_DIR` und `PROTONBACK_STATE_DIR` auf neue, leere Ordner setzen. Quelle: 10 kleine Testdateien, darunter `Größe/ä ö.txt` und eine Datei in einem Unterordner, `require_mount = false`. `remote_root = "/my-files/protonback-test/nas"`, `archive_root = "/my-files/protonback-test/archive"`.
+
+- [ ] **Step 3: Ablauf prüfen**
+
+| Aktion | Erwartet |
+|---|---|
+| `uv run protonback run` | Exit 0, 10 neu; `proton-drive filesystem list` zeigt die Dateien |
+| erneut | 0 neu, 0 geändert, 0 gelöscht |
+| eine Datei ändern, `run` | 1 geändert, kein Archivordner |
+| dieselbe Datei löschen, `run` | 1 gelöscht, liegt unter `archive/<Zeit>/…` |
+| Archivdatei herunterladen | letzter Inhalt stimmt |
+| Quelle leeren, `run` | Exit 1, „Quelle ist leer", Cloud unverändert |
+
+- [ ] **Step 4: Messen und festhalten**
+
+Dauer pro kleinem Upload aus den Log-Zeitstempeln bestimmen und auf die Dateizahl des NAS hochrechnen. Dauert der Erstlauf dadurch länger als eine Woche, vor dem Echtbetrieb mit dem Nutzer klären, ob Dateien gesammelt hochgeladen werden sollen. Die offenen Punkte in `docs/proton-cli-findings.md` beantworten.
+
+- [ ] **Step 5: Mit dem Nutzer in Betrieb nehmen**
+
+Echte Quellen und Cloud-Pfade festlegen, ersten Lauf von Hand starten. Erst wenn er durch ist, `protonback timer` und `systemctl --user list-timers protonback.timer`. Testordner `/my-files/protonback-test` nur auf ausdrücklichen Wunsch in den Papierkorb verschieben.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add README.md docs CLAUDE.md
+git commit -m "docs: README und Ergebnisse des Tests am echten Konto"
+```
+
+**Haltepunkt:** Der Nutzer entscheidet, ob Etappe 2 noch gebaut wird.
+
+---
+
+# Etappe 2: Oberfläche
+
+Gilt für alle Tasks: Textual 8 liest Widget-Texte über `.content`, nicht `.renderable`. Dateinamen und Fehlertexte kommen in Widgets mit `markup=False`, sonst verschwinden Namen wie `[a].txt`. Alles, was die CLI oder systemd aufruft, läuft in `@work(thread=True)`; Widgets ändert man von dort nur über `app.call_from_thread`.
+
+### Task 12: App-Gerüst und Übersicht
+
+**Files:**
+- Create: `protonback/tui/__init__.py` (leer), `protonback/tui/app.py`, `protonback/tui/overview.py`; als Platzhalter `protonback/tui/sources.py`, `protonback/tui/runview.py`, `protonback/tui/restore.py`
+- Modify: `protonback/__main__.py`
 - Test: `tests/test_tui.py`
 
 **Interfaces:**
-- Consumes: `config`, `Database`, `ProtonClient`, `run_backup`, `RunLock`/`AlreadyRunning`, `Progress`.
-- Produces: `ProtonbackApp(client=None)` mit Attributen `cfg`, `db`, `client` (Panels greifen via `self.app` darauf zu); App-Bindings `q`=Beenden, `b`=Backup, `l`=Login; `OverviewPanel.refresh_data()`; `RunPanel.start_run(log_path)`, `RunPanel.update_progress(p: Progress)` (Task 12 füllt sie); Tab-IDs `tab-overview`, `tab-sources`, `tab-run`, `tab-restore`.
+- Consumes: `runner.execute_run`, `scheduler.next_run`, `ProtonClient`.
+- Produces: `ProtonbackApp(client: ProtonClient | None = None)` mit `cfg`, `client`, `db`, `action_refresh()`; Tasten `q` Beenden, `b` Backup, `l` Login, `r` Aktualisieren; Tabs `tab-overview`, `tab-sources`, `tab-run`, `tab-restore`; `OverviewPanel.refresh_all()`.
+- Platzhalter (leere `Vertical`-Klassen) mit den Methoden, die die App aufruft: `SourcesPanel`; `RunPanel.follow(path: Path)`, `RunPanel.show_progress(p: Progress)`, `RunPanel.poll()`; `RestorePanel.rebuild_tree()`.
 
-- [ ] **Step 1: Failing Smoke-Tests schreiben**
+- [ ] **Step 1: Failing Tests schreiben**
 
 `tests/test_tui.py`:
 
 ```python
 import pytest
+from textual.widgets import Button, DataTable, Input, Label, ProgressBar, RichLog, Static, TabPane, Tree
 
+from protonback import __main__ as cli
+from protonback import config, scheduler
+from protonback.config import Config, Source
+from protonback.db import Database
+from protonback.diff import FileStat
+from protonback.engine import Progress
 from protonback.tui.app import ProtonbackApp
+from protonback.tui.runview import RunPanel
 
-
-class StubClient:
-    binary = "proton-drive"
-
-    def check_session(self):
-        return True
-
-    def list(self, path):
-        return []
+NAS = "/my-files/backup/nas"
+ARCHIV = "/my-files/backup/archive"
 
 
 @pytest.fixture(autouse=True)
-def isolated_dirs(tmp_path, monkeypatch):
-    monkeypatch.setenv("PROTONBACK_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("PROTONBACK_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("PROTONBACK_SYSTEMD_DIR", str(tmp_path / "systemd"))
+def no_systemd(monkeypatch, remote):
+    monkeypatch.setattr(scheduler, "next_run", lambda: "morgen 03:00")
 
 
-async def test_app_shows_four_tabs():
-    app = ProtonbackApp(client=StubClient())
-    async with app.run_test():
-        from textual.widgets import TabPane
-        ids = [pane.id for pane in app.query(TabPane)]
-        assert ids == ["tab-overview", "tab-sources", "tab-run", "tab-restore"]
+@pytest.fixture
+def source(tmp_path):
+    src = tmp_path / "quelle"
+    src.mkdir()
+    (src / "a.txt").write_text("hallo")
+    config.save(Config(sources=[Source("docs", str(src), "docs", require_mount=False)]))
+    return src
 
 
-async def test_overview_status_line_appears():
-    app = ProtonbackApp(client=StubClient())
+async def settle(app, pilot):
+    await app.workers.wait_for_complete()
+    await pilot.pause()
+
+
+# --- Übersicht
+async def test_tabs_and_status():
+    app = ProtonbackApp()
     async with app.run_test() as pilot:
-        await app.workers.wait_for_complete()
+        await settle(app, pilot)
+        assert [p.id for p in app.query(TabPane)] == ["tab-overview", "tab-sources", "tab-run", "tab-restore"]
+        status = str(app.query_one("#status-line", Static).content)
+        assert "Angemeldet" in status and "morgen 03:00" in status and "Noch keine Quellen" in status
+
+
+async def test_status_shows_missing_login(remote):
+    remote.patch(logged_in=False)
+    app = ProtonbackApp()
+    async with app.run_test() as pilot:
+        await settle(app, pilot)
+        assert "Nicht angemeldet" in str(app.query_one("#status-line", Static).content)
+
+
+async def test_backup_key_runs_backup(source, remote):
+    app = ProtonbackApp()
+    async with app.run_test() as pilot:
+        await settle(app, pilot)
+        await pilot.press("b")
+        await settle(app, pilot)
+        assert f"{NAS}/docs/a.txt" in remote.files
+        assert app.query_one("#runs-table", DataTable).row_count == 1
+
+
+def test_tui_is_default_command(monkeypatch):
+    started = []
+    monkeypatch.setattr(ProtonbackApp, "run", lambda self: started.append(True))
+    assert cli.main([]) == 0
+    assert cli.main(["tui"]) == 0
+    assert started == [True, True]
+```
+
+- [ ] **Step 2: Tests laufen lassen**
+
+Run: `uv run pytest tests/test_tui.py -v`
+Expected: FAIL — `ModuleNotFoundError: protonback.tui`
+
+- [ ] **Step 3: Implementieren**
+
+- Übersicht: `Static#status-line` und `DataTable#runs-table` (Start, Status, Neu, Geändert, Gelöscht, Fehler, Hinweis). Statuszeilen: „● Angemeldet bei Proton Drive." oder „○ Nicht angemeldet — Taste L startet den Browser-Login." oder „✘ <Fehler>"; belegter Speicher von `remote_root` in GB, falls vorhanden; „Nächster Lauf: …" oder „kein Timer eingerichtet"; fehlende Mounts; „→ Noch keine Quellen — im Tab Quellen einrichten."
+- `b`: erst `config.validate`, dann `execute_run` im Worker mit `on_start=RunPanel.follow` und `on_progress=RunPanel.show_progress`. Danach Meldung und `action_refresh`; bei `AlreadyRunning` nur Warnung.
+- `l`: `<binary> auth login` im Worker, danach Meldung und `action_refresh`.
+- `__main__.py`: neuer Befehl `tui`, auch Standard ohne Argumente. Er startet auch ohne Quellen. Textual erst dort importieren, damit `run` schlank bleibt.
+
+- [ ] **Step 4: Tests laufen lassen**
+
+Run: `uv run pytest -q`
+Expected: alle PASS
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add protonback tests/test_tui.py
+git commit -m "feat: Oberfläche mit Übersicht"
+```
+
+---
+
+### Task 13: Quellen-Tab
+
+**Files:**
+- Modify: `protonback/tui/sources.py`
+- Test: `tests/test_tui.py`
+
+**Interfaces:**
+- Consumes: `config.save`, `scheduler.install`, `app.cfg`.
+- Produces: `SourcesPanel` mit `#sources-table`, `#btn-add`, `#btn-remove`, `#schedule-input`, `#keep-input`, `#btn-save`; `AddSourceScreen(ModalScreen[Source | None])` mit `#dir-tree`, `#source-name`, `#source-remote`, `#add-ok`, `#add-cancel`.
+
+- [ ] **Step 1: Failing Tests ergänzen**
+
+```python
+# --- Quellen
+async def test_save_persists_and_installs_timer(source, monkeypatch):
+    installed = []
+    monkeypatch.setattr(scheduler, "install", installed.append)
+    app = ProtonbackApp()
+    async with app.run_test() as pilot:
+        assert app.query_one("#sources-table", DataTable).row_count == 1
+        app.query_one("#schedule-input", Input).value = "*-*-* 04:30:00"
+        app.query_one("#keep-input", Input).value = "14"
+        app.query_one("#btn-save", Button).press()
+        await settle(app, pilot)
+    assert (config.load().schedule, config.load().archive_keep_days) == ("*-*-* 04:30:00", 14)
+    assert installed == ["*-*-* 04:30:00"]
+
+
+async def test_invalid_retention_is_not_saved(source):
+    app = ProtonbackApp()
+    async with app.run_test() as pilot:
+        app.query_one("#keep-input", Input).value = "-5"
+        app.query_one("#btn-save", Button).press()
+        await settle(app, pilot)
+    assert config.load().archive_keep_days == 90
+```
+
+- [ ] **Step 2: Tests laufen lassen**
+
+Run: `uv run pytest tests/test_tui.py -k "save or retention" -v`
+Expected: FAIL — `NoMatches` für `#sources-table` und `#keep-input`
+
+- [ ] **Step 3: Implementieren**
+
+Hinzufügen öffnet den Dialog mit `DirectoryTree("/")`; leerer Cloud-Name bedeutet Name der Quelle. Entfernen löscht nur den Eintrag aus der Config, nie Dateien. Speichern: Eingaben übernehmen, `config.save` (Fehler anzeigen, nichts speichern), dann `scheduler.install`. Scheitert nur der Timer: „Config gespeichert, Timer-Installation fehlgeschlagen: …".
+
+- [ ] **Step 4: Tests laufen lassen**
+
+Run: `uv run pytest tests/test_tui.py -v`
+Expected: alle PASS
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add protonback/tui/sources.py tests/test_tui.py
+git commit -m "feat: Quellen-Tab mit Zeitplan und Timer"
+```
+
+---
+
+### Task 14: Lauf-Tab
+
+**Files:**
+- Modify: `protonback/tui/runview.py`
+- Test: `tests/test_tui.py`
+
+**Interfaces:**
+- Consumes: `Progress`, `Database.last_runs`.
+- Produces: `RunPanel` mit `#run-label`, `#run-progress`, `#run-log` und den Methoden aus Task 12.
+
+- [ ] **Step 1: Failing Tests ergänzen**
+
+```python
+# --- Lauf
+async def test_progress_label_and_bar():
+    app = ProtonbackApp()
+    async with app.run_test():
+        panel = app.query_one(RunPanel)
+        panel.show_progress(Progress(5, 2, "docs/[a].txt"))
+        assert str(app.query_one("#run-label", Label).content) == "Datei 3 von 5: docs/[a].txt"
+        assert app.query_one("#run-progress", ProgressBar).progress == 2
+
+
+async def test_follows_run_started_by_timer(tmp_path):
+    log = tmp_path / "run.log"
+    log.write_text("erste Zeile\nhalbe")
+    app = ProtonbackApp()
+    async with app.run_test(size=(120, 40)) as pilot:
+        app.query_one("TabbedContent").active = "tab-run"
         await pilot.pause()
-        from textual.widgets import Static
-        status = app.query_one("#status-line", Static)
-        assert "Angemeldet" in str(status.renderable)
+        other = Database(config.state_dir() / "index.sqlite")
+        run_id = other.start_run(str(log))
+        panel = app.query_one(RunPanel)
+        panel.poll()
+        await pilot.pause()
+        assert [line.text for line in app.query_one("#run-log", RichLog).lines] == ["erste Zeile"]
+        other.finish_run(run_id, "ok")
+        panel.poll()
+        assert "ok" in str(app.query_one("#run-label", Label).content)
 ```
 
-- [ ] **Step 2: Tests laufen lassen — müssen fehlschlagen**
+- [ ] **Step 2: Tests laufen lassen**
+
+Run: `uv run pytest tests/test_tui.py -k "progress or follows" -v`
+Expected: FAIL — `NoMatches` für `#run-label`
+
+- [ ] **Step 3: Implementieren**
+
+`poll` läuft jede Sekunde: Ist der neueste Lauf `running` und sein Log ein anderes, `follow` aufrufen; so erscheinen auch Timer-Läufe. Das Log ab der letzten Position binär lesen und nur ganze Zeilen anzeigen. Ist der verfolgte Lauf fertig: „Lauf beendet: <status>".
+
+- [ ] **Step 4: Tests laufen lassen**
 
 Run: `uv run pytest tests/test_tui.py -v`
-Expected: FAIL (`ModuleNotFoundError: protonback.tui`)
+Expected: alle PASS
 
-- [ ] **Step 3: Implementierung**
+- [ ] **Step 5: Commit**
 
-`protonback/tui/__init__.py`: leer anlegen.
-
-`protonback/tui/sources.py` (Platzhalter, Task 11 ersetzt ihn):
-
-```python
-from __future__ import annotations
-
-from textual.containers import Vertical
-
-
-class SourcesPanel(Vertical):
-    pass
+```bash
+git add protonback/tui/runview.py tests/test_tui.py
+git commit -m "feat: Lauf-Tab mit Fortschritt und Live-Log"
 ```
 
-`protonback/tui/restore.py` (Platzhalter, Task 13 ersetzt ihn):
+---
+
+### Task 15: Wiederherstellen-Tab mit Archiv
+
+**Files:**
+- Modify: `protonback/tui/restore.py`, `README.md`
+- Test: `tests/test_tui.py`
+
+**Interfaces:**
+- Consumes: `engine.remote_path`, `Database.entries`, `ProtonClient.list/download`.
+- Produces: `RestorePanel` mit `#restore-tree`, `#restore-selected`, `#restore-dest`, `#btn-restore`, `rebuild_tree()`.
+
+- [ ] **Step 1: Failing Test ergänzen**
 
 ```python
-from __future__ import annotations
+# --- Wiederherstellen
+def child(node, label):
+    return next(c for c in node.children if str(c.label) == label)
 
-from textual.containers import Vertical
 
-
-class RestorePanel(Vertical):
-    pass
+async def test_restore_current_and_archived_file(source, remote, tmp_path):
+    day = f"{ARCHIV}/2026-12-23_03-00-00"
+    remote.patch(folders=["/my-files", "/my-files/backup", NAS, f"{NAS}/docs", ARCHIV, day],
+                 files={f"{NAS}/docs/a.txt": ["hallo"], f"{day}/weg.txt": ["alt"]})
+    Database(config.state_dir() / "index.sqlite").upsert_file("docs", "a.txt", FileStat(5, 1))
+    dest = tmp_path / "restore"
+    app = ProtonbackApp()
+    async with app.run_test() as pilot:
+        await settle(app, pilot)
+        tree = app.query_one("#restore-tree", Tree)
+        app.query_one("#restore-dest", Input).value = str(dest)
+        archive = child(tree.root, "Archiv")
+        for label in ("2026-12-23_03-00-00", None):
+            archive.expand()
+            await pilot.pause()
+            await settle(app, pilot)
+            archive = child(archive, label) if label else archive
+        for leaf in (child(child(tree.root, "docs"), "a.txt"), child(archive, "weg.txt")):
+            tree.post_message(Tree.NodeSelected(leaf))
+            await pilot.pause()
+            app.query_one("#btn-restore", Button).press()
+            await pilot.pause()
+            await settle(app, pilot)
+    assert (dest / "a.txt").read_text() == "hallo"
+    assert (dest / "weg.txt").read_text() == "alt"
 ```
 
-`protonback/tui/runview.py` (Minimalversion, Task 12 ersetzt sie):
+- [ ] **Step 2: Test laufen lassen**
 
-```python
-from __future__ import annotations
+Run: `uv run pytest tests/test_tui.py -k restore -v`
+Expected: FAIL — `NoMatches` für `#restore-tree`
 
-from textual.app import ComposeResult
-from textual.containers import Vertical
-from textual.widgets import Label
+- [ ] **Step 3: Implementieren**
 
-from protonback.engine import Progress
+Oben ein Knoten je Quelle, aufgebaut aus dem Index ohne CLI-Aufruf. Darunter „Archiv": Kinder erst beim Aufklappen mit `client.list` laden, jede Ebene einmal; fehlt `archive_root`, bleibt der Knoten leer, bei anderen Fehlern Meldung und erneuter Versuch beim nächsten Aufklappen. Knoten-Daten sind der Cloud-Pfad und ob noch geladen werden muss. Ordner lassen sich ebenfalls herunterladen. Zielordner anlegen, `~` auflösen; Fehler als „Download fehlgeschlagen: …".
 
+- [ ] **Step 4: Gesamte Suite laufen lassen**
 
-class RunPanel(Vertical):
-    def compose(self) -> ComposeResult:
-        yield Label("Kein Lauf aktiv.", id="run-label")
+Run: `uv run pytest -q`
+Expected: alle PASS
 
-    def start_run(self, log_path: str) -> None:
-        self.query_one("#run-label", Label).update("Backup läuft …")
+- [ ] **Step 5: README um die Oberfläche ergänzen und mit dem Nutzer ausprobieren**
 
-    def update_progress(self, p: Progress) -> None:
-        pass
-```
-
-`protonback/tui/overview.py`:
-
-```python
-from __future__ import annotations
-
-import os
-import shutil
-
-from textual import work
-from textual.app import ComposeResult
-from textual.containers import Vertical
-from textual.widgets import DataTable, Static
-
-
-class OverviewPanel(Vertical):
-    BINDINGS = [("r", "refresh", "Aktualisieren")]
-
-    def compose(self) -> ComposeResult:
-        yield Static("Status wird geprüft …", id="status-line")
-        yield DataTable(id="runs-table")
-
-    def on_mount(self) -> None:
-        table = self.query_one("#runs-table", DataTable)
-        table.add_columns("Start", "Status", "Neu", "Geändert", "Gelöscht", "Fehler", "Hinweis")
-        table.cursor_type = "row"
-        self.refresh_data()
-        self.check_status_worker()
-
-    def refresh_data(self) -> None:
-        table = self.query_one("#runs-table", DataTable)
-        table.clear()
-        for row in self.app.db.last_runs():
-            table.add_row(
-                row.started_at, row.status, str(row.new_count),
-                str(row.changed_count), str(row.deleted_count),
-                str(row.failed_count), row.message,
-            )
-
-    def action_refresh(self) -> None:
-        self.refresh_data()
-        self.check_status_worker()
-
-    @work(thread=True, exclusive=True, group="status")
-    def check_status_worker(self) -> None:
-        app = self.app
-        if shutil.which(app.client.binary) is None and not os.path.exists(app.client.binary):
-            text = "✘ proton-drive CLI nicht gefunden — bitte installieren (siehe README)."
-        elif not app.client.check_session():
-            text = "○ Nicht angemeldet — Taste L startet den Browser-Login."
-        else:
-            text = "● Angemeldet bei Proton Drive."
-        missing = [
-            s.local_path for s in app.cfg.sources
-            if s.require_mount and not os.path.ismount(s.local_path)
-        ]
-        if missing:
-            text += f"  ⚠ Mount fehlt: {', '.join(missing)}"
-        if not app.cfg.sources:
-            text += "  → Noch keine Quellen — im Tab „Quellen" einrichten."
-        self.app.call_from_thread(
-            self.query_one("#status-line", Static).update, text
-        )
-```
-
-`protonback/tui/app.py`:
-
-```python
-from __future__ import annotations
-
-import logging
-import subprocess
-from datetime import datetime
-
-from textual import work
-from textual.app import App, ComposeResult
-from textual.widgets import Footer, Header, TabbedContent, TabPane
-
-from protonback import config
-from protonback.db import AlreadyRunning, Database, RunLock
-from protonback.engine import run_backup
-from protonback.proton import ProtonClient
-from protonback.tui.overview import OverviewPanel
-from protonback.tui.restore import RestorePanel
-from protonback.tui.runview import RunPanel
-from protonback.tui.sources import SourcesPanel
-
-
-class ProtonbackApp(App):
-    TITLE = "protonback"
-    BINDINGS = [
-        ("q", "quit", "Beenden"),
-        ("b", "backup", "Backup jetzt"),
-        ("l", "login", "Proton-Login"),
-    ]
-
-    def __init__(self, client: ProtonClient | None = None):
-        super().__init__()
-        self.cfg = config.load()
-        self.client = client or ProtonClient()
-        state = config.state_dir()
-        state.mkdir(parents=True, exist_ok=True)
-        self.db = Database(state / "index.sqlite")
-
-    def compose(self) -> ComposeResult:
-        yield Header()
-        with TabbedContent():
-            with TabPane("Übersicht", id="tab-overview"):
-                yield OverviewPanel()
-            with TabPane("Quellen", id="tab-sources"):
-                yield SourcesPanel()
-            with TabPane("Lauf", id="tab-run"):
-                yield RunPanel()
-            with TabPane("Wiederherstellen", id="tab-restore"):
-                yield RestorePanel()
-        yield Footer()
-
-    def action_login(self) -> None:
-        subprocess.Popen([self.client.binary, "auth", "login"])
-        self.notify("Browser-Login gestartet — danach in der Übersicht mit r aktualisieren.")
-
-    def action_backup(self) -> None:
-        if not self.cfg.sources:
-            self.notify("Keine Quellen konfiguriert.", severity="warning")
-            return
-        self.run_backup_worker()
-
-    @work(thread=True, exclusive=True, group="backup")
-    def run_backup_worker(self) -> None:
-        state = config.state_dir()
-        logs = state / "logs"
-        logs.mkdir(parents=True, exist_ok=True)
-        log_path = logs / f"run-{datetime.now():%Y%m%d-%H%M%S}.log"
-        log = logging.getLogger("protonback.tui")
-        log.setLevel(logging.INFO)
-        handler = logging.FileHandler(log_path)
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-        log.addHandler(handler)
-        run_panel = self.query_one(RunPanel)
-        try:
-            with RunLock(state / "run.lock"):
-                run_id = self.db.start_run(str(log_path))
-                self.call_from_thread(run_panel.start_run, str(log_path))
-                result = run_backup(
-                    self.cfg, self.db, self.client, log,
-                    on_progress=lambda p: self.call_from_thread(run_panel.update_progress, p),
-                )
-                self.db.finish_run(
-                    run_id, result.status,
-                    new=result.new, changed=result.changed,
-                    deleted=result.deleted, failed=result.failed,
-                    message=result.message,
-                )
-        except AlreadyRunning:
-            self.call_from_thread(
-                self.notify, "Ein Backup-Lauf ist bereits aktiv.", severity="warning"
-            )
-            return
-        finally:
-            log.removeHandler(handler)
-            handler.close()
-        self.call_from_thread(self.query_one(OverviewPanel).refresh_data)
-        self.call_from_thread(self.notify, f"Backup beendet: {result.status}")
-```
-
-- [ ] **Step 4: Tests laufen lassen — müssen bestehen**
-
-Run: `uv run pytest tests/test_tui.py -v`
-Expected: alle PASS. Danach `uv run pytest -q` → gesamte Suite PASS.
-
-- [ ] **Step 5: Manueller Blick (optional, wenn TTY verfügbar)**
-
-Run: `uv run protonback tui` — App öffnet mit 4 Tabs, `q` beendet.
+Mit der Test-Config aus Task 11 `uv run protonback` starten, eine aktuelle und eine archivierte Datei wiederherstellen.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add protonback/tui/ tests/test_tui.py
-git commit -m "feat: TUI-Grundgerüst mit Übersicht und Backup-Worker"
+git add protonback/tui/restore.py tests/test_tui.py README.md
+git commit -m "feat: Wiederherstellen-Tab mit Archiv"
 ```
-
----
-
-### Task 11: Quellen-Tab (Verwaltung, Zeitplan, Ordner-Auswahl)
-
-**Files:**
-- Modify: `protonback/tui/sources.py` (Platzhalter komplett ersetzen)
-- Test: `tests/test_tui_sources.py`
-
-**Interfaces:**
-- Consumes: `config.save`, `scheduler.install`, `Source`, App-Attribute `cfg`.
-- Produces: `SourcesPanel` mit Tabelle `#sources-table`, Buttons `#btn-add`, `#btn-remove`, `#btn-save`, Inputs `#schedule-input`, `#keep-input`; `AddSourceScreen(ModalScreen[Source | None])` mit DirectoryTree `#dir-tree`, Inputs `#source-name`, `#source-remote`, Buttons `#add-ok`, `#add-cancel`.
-
-- [ ] **Step 1: Failing Tests schreiben**
-
-`tests/test_tui_sources.py`:
-
-```python
-import pytest
-
-from protonback import config
-from protonback.config import Source
-from protonback.tui.app import ProtonbackApp
-
-
-class StubClient:
-    binary = "proton-drive"
-
-    def check_session(self):
-        return True
-
-    def list(self, path):
-        return []
-
-
-@pytest.fixture(autouse=True)
-def isolated_dirs(tmp_path, monkeypatch):
-    monkeypatch.setenv("PROTONBACK_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("PROTONBACK_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("PROTONBACK_SYSTEMD_DIR", str(tmp_path / "systemd"))
-
-
-async def test_sources_table_shows_configured_sources(tmp_path):
-    cfg = config.Config(sources=[Source("docs", "/mnt/nas/docs", "docs", require_mount=False)])
-    config.save(cfg)
-    app = ProtonbackApp(client=StubClient())
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        from textual.widgets import DataTable
-        table = app.query_one("#sources-table", DataTable)
-        assert table.row_count == 1
-
-
-async def test_save_persists_schedule_and_retention(tmp_path, monkeypatch):
-    from protonback import scheduler
-    installed = []
-    monkeypatch.setattr(scheduler, "install", lambda s: installed.append(s))
-    cfg = config.Config(sources=[Source("docs", "/mnt/nas/docs", "docs", require_mount=False)])
-    config.save(cfg)
-    app = ProtonbackApp(client=StubClient())
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        from textual.widgets import Input
-        app.query_one("#schedule-input", Input).value = "*-*-* 04:30:00"
-        app.query_one("#keep-input", Input).value = "14"
-        from textual.widgets import Button
-        await pilot.click("#btn-save")
-        await pilot.pause()
-    loaded = config.load()
-    assert loaded.schedule == "*-*-* 04:30:00"
-    assert loaded.archive_keep_days == 14
-    assert installed == ["*-*-* 04:30:00"]
-```
-
-- [ ] **Step 2: Tests laufen lassen — müssen fehlschlagen**
-
-Run: `uv run pytest tests/test_tui_sources.py -v`
-Expected: FAIL (`NoMatches: #sources-table` — Platzhalter-Panel ist leer)
-
-- [ ] **Step 3: Implementierung**
-
-`protonback/tui/sources.py` (vollständiger neuer Inhalt):
-
-```python
-from __future__ import annotations
-
-from textual import on
-from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
-from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, DirectoryTree, Input, Label
-
-from protonback import config, scheduler
-from protonback.config import Source
-
-
-class AddSourceScreen(ModalScreen["Source | None"]):
-    """Ordner wählen und als Quelle benennen."""
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="add-source-dialog"):
-            yield Label("Ordner auswählen (NAS-Mount):")
-            yield DirectoryTree("/", id="dir-tree")
-            yield Input(placeholder="Name (z. B. fotos)", id="source-name")
-            yield Input(placeholder="Remote-Unterordner (leer = Name)", id="source-remote")
-            with Horizontal():
-                yield Button("Hinzufügen", variant="primary", id="add-ok")
-                yield Button("Abbrechen", id="add-cancel")
-
-    def on_mount(self) -> None:
-        self._selected: str | None = None
-
-    @on(DirectoryTree.DirectorySelected)
-    def _dir_selected(self, event: DirectoryTree.DirectorySelected) -> None:
-        self._selected = str(event.path)
-
-    @on(Button.Pressed, "#add-ok")
-    def _ok(self) -> None:
-        name = self.query_one("#source-name", Input).value.strip()
-        if not self._selected or not name:
-            self.app.notify("Bitte Ordner wählen und Namen angeben.", severity="warning")
-            return
-        remote = self.query_one("#source-remote", Input).value.strip() or name
-        self.dismiss(Source(name=name, local_path=self._selected, remote_path=remote))
-
-    @on(Button.Pressed, "#add-cancel")
-    def _cancel(self) -> None:
-        self.dismiss(None)
-
-
-class SourcesPanel(Vertical):
-    def compose(self) -> ComposeResult:
-        yield DataTable(id="sources-table")
-        with Horizontal():
-            yield Button("Quelle hinzufügen", id="btn-add")
-            yield Button("Markierte entfernen", id="btn-remove")
-        yield Label("Zeitplan (systemd OnCalendar, z. B. *-*-* 03:00:00):")
-        yield Input(id="schedule-input")
-        yield Label("Archiv-Aufbewahrung (Tage):")
-        yield Input(id="keep-input")
-        yield Button("Speichern & Timer aktualisieren", variant="primary", id="btn-save")
-
-    def on_mount(self) -> None:
-        table = self.query_one("#sources-table", DataTable)
-        table.add_columns("Name", "Lokaler Pfad", "Remote-Pfad")
-        table.cursor_type = "row"
-        self.query_one("#schedule-input", Input).value = self.app.cfg.schedule
-        self.query_one("#keep-input", Input).value = str(self.app.cfg.archive_keep_days)
-        self._reload()
-
-    def _reload(self) -> None:
-        table = self.query_one("#sources-table", DataTable)
-        table.clear()
-        for s in self.app.cfg.sources:
-            table.add_row(s.name, s.local_path, s.remote_path)
-
-    @on(Button.Pressed, "#btn-add")
-    def _add(self) -> None:
-        def done(source: Source | None) -> None:
-            if source:
-                self.app.cfg.sources.append(source)
-                self._reload()
-
-        self.app.push_screen(AddSourceScreen(), done)
-
-    @on(Button.Pressed, "#btn-remove")
-    def _remove(self) -> None:
-        table = self.query_one("#sources-table", DataTable)
-        if not self.app.cfg.sources or table.cursor_row is None:
-            return
-        del self.app.cfg.sources[table.cursor_row]
-        self._reload()
-
-    @on(Button.Pressed, "#btn-save")
-    def _save(self) -> None:
-        cfg = self.app.cfg
-        cfg.schedule = self.query_one("#schedule-input", Input).value.strip() or cfg.schedule
-        try:
-            cfg.archive_keep_days = int(self.query_one("#keep-input", Input).value)
-        except ValueError:
-            self.app.notify("Aufbewahrung muss eine Zahl sein.", severity="error")
-            return
-        try:
-            config.save(cfg)
-        except ValueError as exc:
-            self.app.notify(str(exc), severity="error")
-            return
-        try:
-            scheduler.install(cfg.schedule)
-            self.app.notify("Gespeichert — Timer aktiv.")
-        except Exception as exc:
-            self.app.notify(
-                f"Config gespeichert, Timer-Installation fehlgeschlagen: {exc}",
-                severity="warning",
-            )
-```
-
-- [ ] **Step 4: Tests laufen lassen — müssen bestehen**
-
-Run: `uv run pytest tests/test_tui_sources.py tests/test_tui.py -v`
-Expected: alle PASS
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add protonback/tui/sources.py tests/test_tui_sources.py
-git commit -m "feat: Quellen-Tab mit Ordnerwahl, Zeitplan und Timer-Installation"
-```
-
----
-
-### Task 12: Lauf-Tab (Live-Fortschritt + Log-Tail)
-
-**Files:**
-- Modify: `protonback/tui/runview.py` (Minimalversion komplett ersetzen)
-- Test: `tests/test_tui_runview.py`
-
-**Interfaces:**
-- Consumes: `Progress` (Task 7); `ProtonbackApp.run_backup_worker` ruft `start_run(log_path)` und `update_progress(p)` bereits via `call_from_thread` auf (Task 10).
-- Produces: `RunPanel` mit `#run-label` (Label), `#run-progress` (ProgressBar), `#run-log` (RichLog); `start_run` setzt Log-Tail-Intervall (1 s) auf, `update_progress` aktualisiert Balken und Label.
-
-- [ ] **Step 1: Failing Tests schreiben**
-
-`tests/test_tui_runview.py`:
-
-```python
-import pytest
-
-from protonback.engine import Progress
-from protonback.tui.app import ProtonbackApp
-from protonback.tui.runview import RunPanel
-
-
-class StubClient:
-    binary = "proton-drive"
-
-    def check_session(self):
-        return True
-
-    def list(self, path):
-        return []
-
-
-@pytest.fixture(autouse=True)
-def isolated_dirs(tmp_path, monkeypatch):
-    monkeypatch.setenv("PROTONBACK_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("PROTONBACK_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("PROTONBACK_SYSTEMD_DIR", str(tmp_path / "systemd"))
-
-
-async def test_progress_updates_label_and_bar(tmp_path):
-    log_file = tmp_path / "run.log"
-    log_file.write_text("erste zeile\n")
-    app = ProtonbackApp(client=StubClient())
-    async with app.run_test() as pilot:
-        panel = app.query_one(RunPanel)
-        panel.start_run(str(log_file))
-        panel.update_progress(Progress(total=5, done=2, current="docs/a.txt"))
-        await pilot.pause()
-        from textual.widgets import Label, ProgressBar
-        label = app.query_one("#run-label", Label)
-        assert "docs/a.txt" in str(label.renderable)
-        bar = app.query_one("#run-progress", ProgressBar)
-        assert bar.progress == 2
-
-
-async def test_finished_run_shows_done(tmp_path):
-    log_file = tmp_path / "run.log"
-    log_file.write_text("")
-    app = ProtonbackApp(client=StubClient())
-    async with app.run_test() as pilot:
-        panel = app.query_one(RunPanel)
-        panel.start_run(str(log_file))
-        panel.update_progress(Progress(total=3, done=3, current=""))
-        await pilot.pause()
-        from textual.widgets import Label
-        label = app.query_one("#run-label", Label)
-        assert "abgeschlossen" in str(label.renderable)
-```
-
-- [ ] **Step 2: Tests laufen lassen — müssen fehlschlagen**
-
-Run: `uv run pytest tests/test_tui_runview.py -v`
-Expected: FAIL (`NoMatches: #run-progress`)
-
-- [ ] **Step 3: Implementierung**
-
-`protonback/tui/runview.py` (vollständiger neuer Inhalt):
-
-```python
-from __future__ import annotations
-
-from pathlib import Path
-
-from textual.app import ComposeResult
-from textual.containers import Vertical
-from textual.widgets import Label, ProgressBar, RichLog
-
-from protonback.engine import Progress
-
-
-class RunPanel(Vertical):
-    def compose(self) -> ComposeResult:
-        yield Label("Kein Lauf aktiv.", id="run-label")
-        yield ProgressBar(id="run-progress", total=1, show_eta=False)
-        yield RichLog(id="run-log", wrap=True, highlight=False, markup=False)
-
-    def start_run(self, log_path: str) -> None:
-        self._log_path = Path(log_path)
-        self._log_pos = 0
-        if getattr(self, "_timer", None):
-            self._timer.stop()
-        self._timer = self.set_interval(1.0, self._tail_log)
-        self.query_one("#run-label", Label).update("Backup läuft …")
-        self.query_one("#run-log", RichLog).clear()
-
-    def update_progress(self, p: Progress) -> None:
-        bar = self.query_one("#run-progress", ProgressBar)
-        bar.update(total=max(p.total, 1), progress=p.done)
-        label = self.query_one("#run-label", Label)
-        if p.total and p.done < p.total:
-            label.update(f"Datei {p.done + 1} von {p.total}: {p.current}")
-        elif p.total:
-            label.update("Lauf abgeschlossen.")
-        else:
-            label.update("Nichts zu tun — alles aktuell.")
-        self._tail_log()
-
-    def _tail_log(self) -> None:
-        log_path = getattr(self, "_log_path", None)
-        if not log_path or not log_path.exists():
-            return
-        text = log_path.read_text()
-        new = text[self._log_pos:]
-        self._log_pos = len(text)
-        if new:
-            self.query_one("#run-log", RichLog).write(new.rstrip("\n"))
-```
-
-- [ ] **Step 4: Tests laufen lassen — müssen bestehen**
-
-Run: `uv run pytest tests/test_tui_runview.py tests/test_tui.py -v`
-Expected: alle PASS
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add protonback/tui/runview.py tests/test_tui_runview.py
-git commit -m "feat: Lauf-Tab mit Live-Fortschritt und Log-Tail"
-```
-
----
-
-### Task 13: Wiederherstellen-Tab
-
-**Files:**
-- Modify: `protonback/tui/restore.py` (Platzhalter komplett ersetzen)
-- Test: `tests/test_tui_restore.py`
-
-**Interfaces:**
-- Consumes: `app.db.entries(source)`, `app.cfg` (remote_root, sources), `app.client.download(remote, dest)`.
-- Produces: `RestorePanel` mit Tree `#restore-tree`, Label `#restore-selected`, Input `#restore-dest`, Button `#btn-restore`; `rebuild_tree()` baut den Baum aus dem Index (Blätter tragen den vollen Remote-Pfad als `data`).
-
-- [ ] **Step 1: Failing Tests schreiben**
-
-`tests/test_tui_restore.py`:
-
-```python
-import pytest
-
-from protonback import config
-from protonback.config import Config, Source
-from protonback.db import Database
-from protonback.diff import FileStat
-from protonback.tui.app import ProtonbackApp
-
-
-class StubClient:
-    binary = "proton-drive"
-
-    def __init__(self):
-        self.downloads = []
-
-    def check_session(self):
-        return True
-
-    def list(self, path):
-        return []
-
-    def download(self, remote, dest):
-        self.downloads.append((remote, str(dest)))
-
-
-@pytest.fixture(autouse=True)
-def isolated_dirs(tmp_path, monkeypatch):
-    monkeypatch.setenv("PROTONBACK_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("PROTONBACK_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("PROTONBACK_SYSTEMD_DIR", str(tmp_path / "systemd"))
-
-
-async def test_tree_contains_indexed_files(tmp_path):
-    cfg = Config(sources=[Source("docs", "/mnt/x", "docs", require_mount=False)])
-    config.save(cfg)
-    db = Database(config.state_dir() / "index.sqlite")
-    db.upsert_file("docs", "sub/brief.txt", FileStat(1, 1))
-    app = ProtonbackApp(client=StubClient())
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        from protonback.tui.restore import RestorePanel
-        panel = app.query_one(RestorePanel)
-        labels = []
-
-        def collect(node):
-            labels.append(str(node.label))
-            for child in node.children:
-                collect(child)
-
-        from textual.widgets import Tree
-        collect(app.query_one("#restore-tree", Tree).root)
-        assert "docs" in labels
-        assert "sub" in labels
-        assert "brief.txt" in labels
-
-
-async def test_download_uses_selected_leaf(tmp_path):
-    cfg = Config(sources=[Source("docs", "/mnt/x", "docs", require_mount=False)])
-    config.save(cfg)
-    db = Database(config.state_dir() / "index.sqlite")
-    db.upsert_file("docs", "brief.txt", FileStat(1, 1))
-    client = StubClient()
-    app = ProtonbackApp(client=client)
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        from protonback.tui.restore import RestorePanel
-        panel = app.query_one(RestorePanel)
-        panel._remote = "/backup/nas/docs/brief.txt"
-        from textual.widgets import Input
-        app.query_one("#restore-dest", Input).value = str(tmp_path / "restore")
-        await pilot.click("#btn-restore")
-        await app.workers.wait_for_complete()
-        assert client.downloads == [
-            ("/backup/nas/docs/brief.txt", str(tmp_path / "restore"))
-        ]
-```
-
-- [ ] **Step 2: Tests laufen lassen — müssen fehlschlagen**
-
-Run: `uv run pytest tests/test_tui_restore.py -v`
-Expected: FAIL (`NoMatches: #restore-tree`)
-
-- [ ] **Step 3: Implementierung**
-
-`protonback/tui/restore.py` (vollständiger neuer Inhalt):
-
-```python
-from __future__ import annotations
-
-from pathlib import Path
-
-from textual import on, work
-from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Input, Label, Tree
-
-
-class RestorePanel(Vertical):
-    def compose(self) -> ComposeResult:
-        yield Tree("Proton Drive", id="restore-tree")
-        yield Label("Keine Datei gewählt.", id="restore-selected")
-        with Horizontal():
-            yield Input(placeholder="Zielordner, z. B. ~/restore", id="restore-dest")
-            yield Button("Herunterladen", variant="primary", id="btn-restore")
-
-    def on_mount(self) -> None:
-        self.rebuild_tree()
-
-    def rebuild_tree(self) -> None:
-        tree = self.query_one("#restore-tree", Tree)
-        tree.clear()
-        tree.root.expand()
-        app = self.app
-        for src in app.cfg.sources:
-            src_node = tree.root.add(src.name, expand=True)
-            base = f"{app.cfg.remote_root.rstrip('/')}/{src.remote_path.strip('/')}"
-            dirs = {"": src_node}
-            for relpath in sorted(app.db.entries(src.name)):
-                parts = relpath.split("/")
-                parent_key = ""
-                for part in parts[:-1]:
-                    key = f"{parent_key}/{part}".lstrip("/")
-                    if key not in dirs:
-                        dirs[key] = dirs[parent_key].add(part, expand=True)
-                    parent_key = key
-                dirs[parent_key].add_leaf(parts[-1], data=f"{base}/{relpath}")
-
-    @on(Tree.NodeSelected)
-    def _selected(self, event: Tree.NodeSelected) -> None:
-        if event.node.data:
-            self._remote = str(event.node.data)
-            self.query_one("#restore-selected", Label).update(self._remote)
-
-    @on(Button.Pressed, "#btn-restore")
-    def _restore(self) -> None:
-        remote = getattr(self, "_remote", None)
-        dest = self.query_one("#restore-dest", Input).value.strip()
-        if not remote or not dest:
-            self.app.notify("Bitte Datei im Baum und Zielordner wählen.", severity="warning")
-            return
-        self.download_worker(remote, Path(dest).expanduser())
-
-    @work(thread=True)
-    def download_worker(self, remote: str, dest: Path) -> None:
-        dest.mkdir(parents=True, exist_ok=True)
-        try:
-            self.app.client.download(remote, dest)
-        except Exception as exc:
-            self.app.call_from_thread(
-                self.app.notify, f"Download fehlgeschlagen: {exc}", severity="error"
-            )
-            return
-        self.app.call_from_thread(self.app.notify, f"Wiederhergestellt nach {dest}")
-```
-
-- [ ] **Step 4: Tests laufen lassen — müssen bestehen**
-
-Run: `uv run pytest tests/test_tui_restore.py -v && uv run pytest -q`
-Expected: alle PASS (gesamte Suite)
-
-- [ ] **Step 5: Commit**
-
-```bash
-git add protonback/tui/restore.py tests/test_tui_restore.py
-git commit -m "feat: Wiederherstellen-Tab mit Index-Baum und Download"
-```
-
----
-
-### Task 14: README + End-to-End-Verifikation mit echtem Konto
-
-**Files:**
-- Create: `README.md`
-- Modify: `docs/proton-cli-findings.md` (Status-Spalten aktualisieren)
-
-**Interfaces:**
-- Consumes: alles Vorherige.
-- Produces: Installations-/Bedienungsanleitung; verifizierter Erstlauf gegen das echte Proton-Konto (nur mit Zustimmung des Nutzers, kleiner Testordner).
-
-- [ ] **Step 1: README schreiben**
-
-`README.md`:
-
-```markdown
-# protonback
-
-NAS→Proton-Drive-Backup mit Terminal-UI (Mirror + datiertes Archiv).
-
-## Voraussetzungen
-
-- Linux-Desktop mit gemounteten NAS-Shares (SMB/NFS, z. B. via /etc/fstab)
-- [Proton Drive CLI](https://proton.me/blog/proton-drive-cli) (`proton-drive` im PATH)
-- [uv](https://docs.astral.sh/uv/)
-
-## Installation
-
-    cd nas-backup
-    uv tool install .
-
-## Erste Schritte
-
-1. `protonback` starten (öffnet die TUI).
-2. Übersicht zeigt den Anmeldestatus — Taste `l` startet den Browser-Login.
-3. Tab „Quellen": NAS-Ordner hinzufügen, Zeitplan setzen, „Speichern & Timer
-   aktualisieren" (richtet den systemd-User-Timer ein).
-4. Taste `b`: erstes Backup manuell starten; Fortschritt im Tab „Lauf".
-
-## Headless
-
-`protonback run` führt ein Backup ohne UI aus (macht der systemd-Timer
-automatisch). Verpasste Läufe werden nachgeholt (`Persistent=true`).
-Damit der Timer auch ohne offene Sitzung läuft: `loginctl enable-linger $USER`.
-
-## Wiederherstellen
-
-Tab „Wiederherstellen": Datei im Baum wählen, Zielordner angeben, „Herunterladen".
-
-## Grenzen
-
-- Proton Drive kennt kein Chunking/Deduplizieren — große Dateien werden bei
-  jeder Änderung komplett neu hochgeladen.
-- Der Browser-Login muss auf diesem Desktop erfolgen (Proton speichert die
-  Session im System-Schlüsselbund).
-```
-
-- [ ] **Step 2: Reale CLI-Syntax abgleichen**
-
-Falls Task 2 mit Status „offen" endete: jetzt gemeinsam mit dem Nutzer die echte `proton-drive`-CLI installieren, `--help`-Ausgaben gegen `docs/proton-cli-findings.md` halten und bei Abweichungen NUR die Argumentlisten in `protonback/proton.py` anpassen (`uv run pytest` muss danach weiter grün sein — ggf. Fake-CLI-Syntax mit anpassen, Fake und Wrapper müssen dasselbe Protokoll sprechen).
-
-- [ ] **Step 3: End-to-End-Test mit echtem Konto (mit dem Nutzer)**
-
-1. `proton-drive auth login` (Browser-Login durch den Nutzer).
-2. Kleinen Testordner (~10 Dateien) als Quelle einrichten, `remote_root` z. B. auf `/backup/test` stellen.
-3. `uv run protonback run` → Exit 0; Dateien in der Proton-Web-App sichtbar.
-4. Eine Datei lokal ändern, erneut `uv run protonback run` → Archiv-Ordner `/backup/archive/<datum>/` enthält die alte Version.
-5. In der TUI eine Datei wiederherstellen → Inhalt stimmt.
-6. `systemctl --user list-timers | grep protonback` → Timer aktiv.
-7. Ergebnisse (inkl. beobachteter Upload-Geschwindigkeit) im Findings-Dokument notieren.
-
-- [ ] **Step 4: Commit**
-
-```bash
-git add README.md docs/proton-cli-findings.md
-git commit -m "docs: README und verifizierte CLI-Befunde"
-```
-
----
-
-## Self-Review (durchgeführt)
-
-- **Spec-Abdeckung:** Mirror+Archiv (T7), Index/Resume (T4/T7), Preflight Mount+Session (T7), Retention (T7), Retries (T7), Lock (T4/T8), systemd `Persistent=true` (T9), notify-send (T8), TUI Übersicht/Quellen/Lauf/Wiederherstellen (T10–T13), Erst-Einrichtung als Status-Banner + Login-Taste statt separatem Wizard (T10 — bewusste YAGNI-Vereinfachung), CLI-Move-Verifikation + Fallback (T2/T6/T7), Log pro Lauf + Live-Tail (T8/T12).
-- **Platzhalter:** keine — jeder Code-Schritt enthält vollständigen Code.
-- **Typ-Konsistenz:** `FileStat` wird in T4 in `diff.py` definiert und von T5 unverändert übernommen; `RunPanel.start_run/update_progress` werden in T10 (Minimal) und T12 (voll) mit identischen Signaturen geführt; `ProtonClient`-Signaturen in T6 = Verwendung in T7/T10/T13.

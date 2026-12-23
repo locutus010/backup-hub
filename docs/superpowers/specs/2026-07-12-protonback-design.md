@@ -2,6 +2,8 @@
 
 **Datum:** 2026-07-12
 **Status:** Vom Nutzer freigegeben (Brainstorming-Session)
+**Überarbeitet:** 2026-12-23 — an Proton-CLI 0.9.0 angepasst: Geändertes wird eine neue
+Version, nur Gelöschtes wandert ins Archiv; Oberfläche kommt nach dem Echttest.
 
 ## Ziel
 
@@ -16,9 +18,14 @@ Wiederherstellung erfolgen komplett im Terminal.
   liest von den Mounts und lädt zu Proton hoch. Grund: Der Login der Proton
   Drive CLI läuft über den Browser und speichert die Session im
   System-Schlüsselbund (libsecret) — auf headless Unraid unpraktikabel.
-- **Strategie:** Mirror + Papierkorb. Proton Drive spiegelt den aktuellen
-  NAS-Stand; geänderte/gelöschte Dateien wandern vor dem Überschreiben/Entfernen
-  in einen datierten Archiv-Ordner (`/archive/JJJJ-MM-TT/<pfad>`).
+- **Strategie:** Mirror + Versionen + Archiv. Proton Drive spiegelt den aktuellen
+  NAS-Stand. Geänderte Dateien bekommen in der Cloud eine neue Version, gelöschte
+  wandern mit allen Versionen in einen Archiv-Ordner pro Lauf
+  (`<archive_root>/JJJJ-MM-TT_HH-MM-SS/<quelle>/<pfad>`).
+- **Aufbewahrung alter Versionen** bestimmt das Proton-Konto, nicht das Tool: im
+  Gratis-Tarif höchstens 10 Versionen für 7 Tage, in Bezahltarifen einstellbar
+  (7 Tage bis 10 Jahre, https://proton.me/support/version-history). Die
+  Archiv-Aufbewahrung des Tools (Standard 90 Tage) gilt nur für Gelöschtes.
 - **Datenmenge:** 50–500 GB. Erstupload dauert ggf. Tage → Läufe müssen
   jederzeit abbrechbar und fortsetzbar sein.
 - **Zeitplan:** Automatisch per systemd-User-Timer (`Persistent=true`,
@@ -29,64 +36,72 @@ Wiederherstellung erfolgen komplett im Terminal.
 
 ## Architektur
 
-Zwei Teile, ein Werkzeug:
+Ein Werkzeug, zwei Etappen:
 
-- `protonback tui` — Textual-Oberfläche (Standardbefehl ohne Argumente)
-- `protonback run` — headless Backup-Lauf; wird vom systemd-Timer aufgerufen,
-  die TUI nutzt für manuelle Läufe denselben Code
+1. **Automatisches Backup ohne Oberfläche:** `protonback run` (headless Lauf, vom
+   systemd-Timer aufgerufen) und `protonback timer` (richtet den Timer aus der Config
+   ein). Einstellungen stehen in `config.toml`. Endet mit einem Test am echten Konto.
+2. **Oberfläche:** `protonback tui` (Textual, dann Standardbefehl ohne Argumente);
+   nutzt für manuelle Läufe denselben Code wie `run`.
 
 Gemeinsamer Zustand:
 
 | Ablage | Pfad | Inhalt |
 |---|---|---|
 | Config | `~/.config/protonback/config.toml` | Quellordner (Mount-Pfad → Proton-Zielpfad), Zeitplan, Archiv-Aufbewahrung (Tage) |
-| Index | `~/.local/state/protonback/index.sqlite` | Pro Datei: Pfad, Größe, mtime, Upload-Zeitpunkt. Tabelle `runs`: Start, Dauer, Statistik, Status. Lock gegen parallele Läufe. |
+| Index | `~/.local/state/protonback/index.sqlite` | Pro Datei: Pfad, Größe, mtime, Upload-Zeitpunkt. Tabelle `runs`: Start, Dauer, Statistik, Status. Parallele Läufe verhindert ein Datei-Lock (`run.lock`). |
 | Logs | `~/.local/state/protonback/logs/run-<ts>.log` | Ein Log pro Lauf; TUI liest live mit |
 
-Die Proton Drive CLI (`proton-drive`) wird als Subprozess mit `--json`
-angesteuert (`filesystem upload/download/list`, Auth-Status).
+Die Proton Drive CLI (`proton-drive` 0.9.0) wird als Subprozess angesteuert; Syntax und
+JSON-Format stehen in `docs/proton-cli-findings.md`.
 
 ## Ablauf eines Backup-Laufs
 
-1. **Preflight:** Mountpoint-Prüfung je Quelle (nie einen leeren Mount als
-   „alles gelöscht" interpretieren). Session-Prüfung per billigem
-   `list`-Aufruf. Bei Fehlschlag: sauberer Abbruch mit klarem Status, keine
-   Archiv-/Löschaktionen.
+1. **Preflight:** Mountpoint-Prüfung je Quelle, Session-Prüfung per billigem
+   `list`-Aufruf. Bei Fehlschlag: sauberer Abbruch mit klarem Status, keinerlei
+   Änderung in der Cloud.
 2. **Scan & Diff:** Lokale Dateien gegen den Index (Größe + mtime) →
    Listen *neu*, *geändert*, *gelöscht*. Kein Remote-Listing im Normalfall.
-3. **Papierkorb:** Remote-Datei für Geändertes/Gelöschtes zuerst nach
-   `/archive/JJJJ-MM-TT/<relpfad>` verschieben.
-4. **Upload:** Neue/geänderte Dateien einzeln hochladen; Index **nach jeder
-   Datei** aktualisieren → abgebrochene Läufe setzen beim nächsten Mal einfach
-   fort.
-5. **Aufräumen & Abschluss:** Archiv-Ordner älter als N Tage löschen;
-   Lauf-Statistik in die DB; bei Fehlern `notify-send`-Benachrichtigung.
+   Ist ein Ordner nicht lesbar, eine vorher gefüllte Quelle leer oder der Mount
+   nach dem Scan weg, bricht der Lauf ab: Nicht Lesbares ist nicht gelöscht.
+3. **Archiv:** Gelöschtes wird in der Cloud in den Archiv-Ordner dieses Laufs
+   verschoben. Klappt das nicht, bleibt die Datei an ihrem Platz und im Index und
+   zählt als fehlgeschlagen. Nichts wird ersatzweise gelöscht.
+4. **Upload:** Fehlende Cloud-Ordner anlegen, neue Dateien hochladen, geänderte als
+   neue Version. Index **nach jeder Datei** aktualisieren → abgebrochene Läufe
+   setzen beim nächsten Mal einfach fort.
+5. **Aufräumen & Abschluss:** Archiv-Ordner älter als N Tage in den Proton-Papierkorb
+   (N = 0: nie); Lauf-Statistik in die DB; bei Fehlern `notify-send`.
 
-## TUI
+## TUI (Etappe 2)
 
 Vier Ansichten (Tabs, Tastatur + Maus):
 
 - **Übersicht:** Letzte Läufe (Status, Statistik), nächster geplanter Lauf,
   Proton-Speicherverbrauch, Login-Status; Taste für manuelles Backup.
 - **Quellen:** Ordner per Dateibrowser hinzufügen/entfernen, Zeitplan wählen
-  (schreibt systemd-Timer), Aufbewahrung einstellen. Beim ersten Start
-  Einrichtungs-Assistent: prüft `proton-drive`-Binary, stößt Browser-Login an,
-  prüft Mounts.
-- **Lauf:** Live-Fortschritt (Datei x/y, aktuelle Datei, Datenrate), Log-Tail.
+  (schreibt systemd-Timer), Aufbewahrung einstellen. Statt eines
+  eigenen Einrichtungs-Assistenten weist die Übersicht auf fehlende CLI, fehlende
+  Anmeldung, fehlende Mounts und fehlende Quellen hin.
+- **Lauf:** Live-Fortschritt (Datei x/y, aktuelle Datei), Log-Tail. Eine
+  Datenrate gibt es nicht, weil die CLI keinen Fortschritt liefert.
   Auch Timer-Läufe sind hier beobachtbar (Log-Tail + DB-Polling).
 - **Wiederherstellen:** Remote-Baum aus dem Index durchblättern (Archiv wird
   bei Bedarf per CLI `list` nachgeladen), Auswahl → Download in Zielordner.
 
 ## Fehlerbehandlung
 
-- **Mount fehlt** → Abbruch vor jeglicher Archiv-/Löschaktion; Grund in der
-  Übersicht sichtbar.
-- **Session abgelaufen** → sauberer Abbruch; TUI-Banner „Neu anmelden" mit
-  Ein-Klick-Login (öffnet Browser).
+- **Mount fehlt oder Quelle nicht vollständig lesbar** → Abbruch vor jeder Änderung in
+  der Cloud; Grund steht in Historie, Log und Benachrichtigung.
+- **Session abgelaufen / Proton nicht erreichbar** → sauberer Abbruch. Der Timer-Dienst
+  versucht es alle 10 Minuten erneut, höchstens vier Starts in zwei Stunden (Netz oder
+  Mount sind nach dem Hochfahren oft noch nicht da).
+- **Tool stürzt ab oder wird beendet** → der nächste Lauf markiert den alten als
+  „aborted" und macht beim Index weiter.
 - **Upload-Fehler** → 3 Wiederholungen, dann Datei als fehlgeschlagen
   markieren und weitermachen; Lauf endet als „OK mit Fehlern",
   fehlgeschlagene Dateien kommen beim nächsten Lauf erneut dran.
-- **Parallele Läufe** → Lock in SQLite; TUI meldet „läuft bereits".
+- **Parallele Läufe** → Datei-Lock; der zweite Lauf meldet „bereits aktiv".
 
 ## Tests
 
@@ -94,12 +109,14 @@ Vier Ansichten (Tabs, Tastatur + Maus):
 - Proton CLI in Tests durch Fake-Skript ersetzt (kein echtes Konto nötig).
 - TUI-Smoke-Tests mit Textuals Test-Pilot.
 
-## Zu verifizieren (erster Implementierungsschritt)
+## Bekannte Grenzen
 
-Kann die Proton Drive CLI serverseitig verschieben/umbenennen? Wird für den
-Papierkorb-Schritt angenommen. **Fallback**, falls nicht: Geänderte Dateien mit
-`--conflict-strategy` überschreiben und nur Löschungen archivieren (Download
-vor dem Löschen).
+- Leere Ordner werden nicht gesichert; nach dem Archivieren bleiben leere Ordner im
+  Spiegel stehen. Wird lokal ein Ordner durch eine gleichnamige Datei ersetzt,
+  scheitert deren Upload deshalb und wird als Fehler gemeldet.
+- Umbenennen sieht aus wie „alt gelöscht, neu angelegt": neuer Upload plus Archiv.
+- Aufgeräumte Archive belegen weiter Speicher, bis der Nutzer den Papierkorb leert.
+  Das Tool leert ihn nie.
 
 ## Bewusst außen vor (YAGNI)
 

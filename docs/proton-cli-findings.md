@@ -1,5 +1,34 @@
 # Proton Drive CLI — Befunde
 
+## Stand 0.9.0 (2026-12-23) — maßgeblich
+
+Quelle: `--help` und lesende Aufrufe der installierten CLI `cli-drive@0.9.0+75612299` mit aktiver
+Anmeldung, dazu das am echten Konto getestete Skript `~/claude/proton-sync/proton-mirror.py`.
+
+| Thema | Befund | Beleg |
+|---|---|---|
+| Upload | `filesystem upload [-f STRATEGY] [-d STRATEGY] [-t] localPath... parentPath`. **`-c/--conflict-strategy` gibt es nicht mehr.** `-f`: `create-new-revision`, `rename`, `replace`, `skip`; `-d`: `merge`, `rename`, `replace`, `skip`. Ohne Strategie fragt die CLI nach. | Hilfe |
+| Upload gleicher Inhalt | wird automatisch übersprungen | Hilfe |
+| Download | `filesystem download [-f STRATEGY] [-d STRATEGY] path... localFolder`. `-f`: `rename`, `remove`, `skip`; `-d`: `merge`, `rename`, `remove`, `skip`. | Hilfe |
+| Ordner anlegen | `filesystem create-folder parentPath name`, immer nur eine Ebene | Hilfe |
+| Verschieben | `filesystem move sourcePath... targetParentPath`; alle Versionen einer Datei bleiben erhalten | Hilfe, Skript-Test |
+| Liste | `filesystem list -j path` → JSON-Array. Name: `name.ok` (bool) und `name.value`; `type`: `file`, `folder`, …; Dateigröße: `activeRevision.claimedSize`. Kein Feld `path`. | Aufruf |
+| Existenz prüfen | `filesystem info -j path` | Hilfe |
+| Speicherverbrauch | `filesystem size -j path` → `{"size": int, "numberOfDescendants": int}`, zählt Papierkorb-Inhalte mit | Aufruf, Hilfe |
+| Pfad fehlt | stderr `Node not found: <name>`, Exit 1 | Aufruf |
+| Unbekanntes Kommando | Usage-Text, Exit 1 (nicht 2) | Aufruf |
+| `/` in Namen | mit Backslash maskieren: `foo\/bar` | Hilfe |
+| Dauer | ein `list`-Aufruf etwa 0,75 s | gemessen |
+
+Noch offen, wird in Task 11 am echten Konto geprüft: Dauer pro kleinem Upload, Verhalten bei
+belegtem Zielnamen (`move`), Anlegen und Hochladen mit Umlauten im Pfad.
+
+---
+
+## Historisch: Stand 0.4.6 (2026-07-12)
+
+Überholt, wo es dem Abschnitt oben widerspricht (vor allem Konfliktstrategien und offene Punkte).
+
 Quelle: reale `--help`-Ausgaben des offiziellen `proton-drive`-Binaries (Version `0.4.6+21156f23`,
 Drive SDK `js@0.17.3+21156f23`), heruntergeladen von
 `https://proton.me/download/drive/cli/0.4.6/linux-x64/proton-drive` (verlinkt von
@@ -12,7 +41,7 @@ Session wurde bewusst genutzt, um das Fehlerverhalten bei fehlender Authentifizi
 beobachten (`filesystem list / --json` → `You need to login first`, Exit-Code 1) — das ist keine
 Login-Operation, sondern zeigt nur den Fehlerpfad.
 
-## Installation
+### Installation
 
 ```
 mkdir -p ~/.local/bin
@@ -30,7 +59,7 @@ linked), kein Paketmanager (apt/snap/brew) nötig. Für arm64 existiert ein anal
 `.../0.4.6/linux-arm64/proton-drive`; Windows/macOS-Varianten ebenfalls vorhanden (aus
 `index.html` extrahiert, nicht getestet).
 
-## Befunde-Tabelle
+### Befunde-Tabelle
 
 | Frage | Befund / Annahme | Status |
 |---|---|---|
@@ -44,7 +73,7 @@ linked), kein Paketmanager (apt/snap/brew) nötig. Für arm64 existiert ein anal
 | Session-Prüfung? | Bestätigt: `filesystem list / --json` ohne aktive Session liefert `You need to login first` (stderr, rot eingefärbt) und Exit-Code 1. Damit ist die im Spec angenommene Fehlererkennung per Auth-Fehlertext realistisch umsetzbar. | bestätigt |
 | Login-Befehl? | Bestätigt: `auth login` — "Opens a browser to sign in (you can use different device to sign in). Keep the terminal open until authentication completes." Kein Passwort-Prompt im Terminal; Session wird über OS-Credential-Store (libsecret unter Linux, lt. Blogpost) persistiert. Zusätzlich existiert `auth logout`. | bestätigt |
 
-## Wichtige Abweichungen von den Spec-Annahmen (für Task 6 relevant)
+### Wichtige Abweichungen von den Spec-Annahmen (für Task 6 relevant)
 
 1. **Kein Top-Level `trash`-Kommando.** Es muss `filesystem trash <pfad>...` heißen (Subcommand
    unter `filesystem`, nicht eigenständig). Ebenso ist `filesystem delete` (permanent, nur für
@@ -65,7 +94,7 @@ linked), kein Paketmanager (apt/snap/brew) nötig. Für arm64 existiert ein anal
 5. **Separates `filesystem rename`** existiert zusätzlich zu `filesystem move` — für reines
    Umbenennen ohne Ordnerwechsel ggf. die günstigere Wahl.
 
-## Offene Punkte (nicht verifizierbar ohne Login)
+### Offene Punkte (nicht verifizierbar ohne Login)
 
 - Exakte JSON-Feldnamen/-Struktur von `filesystem list --json` (Schema).
 - Ob `filesystem upload` fehlende Zielordner automatisch anlegt.
