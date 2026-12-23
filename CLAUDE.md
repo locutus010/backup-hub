@@ -16,9 +16,9 @@ uv sync                              # Umgebung aufbauen
 uv run pytest -q                     # gesamte Suite
 uv run pytest tests/test_diff.py -v  # eine Datei
 uv run pytest -k test_run_lock       # ein einzelner Test
-uv run protonback run                # headless Backup-Lauf
+uv run protonback                    # Backup, auch „backup" oder „run"
+uv run protonback sync --dry-run     # Sync, Probelauf
 uv run protonback timer              # systemd-Timer einrichten
-uv run protonback                    # TUI (ab Task 12)
 ```
 
 `pyproject.toml` setzt `asyncio_mode = "auto"` (für Textuals Test-Pilot) und `testpaths = ["tests"]`.
@@ -41,16 +41,18 @@ man selbst.
 
 Ein Python-Paket, mehrere Befehle über denselben Code:
 
-- `protonback run` — headless Lauf, wird vom systemd-User-Timer aufgerufen
+- `protonback` / `backup` / `run` — headless Backup, vom Timer `protonback` aufgerufen
+- `protonback sync` — Abgleich in beide Richtungen, vom Timer `protonback-sync` aufgerufen
 - `protonback timer` — richtet den Timer aus der Config ein
-- `protonback tui` — Textual-Cockpit; manuelle Läufe nutzen denselben `runner` im Worker-Thread
+- `protonback tui` (noch nicht gebaut) — Textual-Cockpit; manuelle Läufe nutzen denselben `runner` im Worker-Thread
 
 Schichtung (untere Module kennen die oberen nicht):
 
 ```
 tui/ · __main__.py · scheduler.py     ← Einstieg, systemd-Units
         runner.py                     ← Lock, Log, Historie eines Laufs
-        engine.py                     ← Orchestrierung eines Laufs
+        engine.py · syncer.py         ← ein Backup-Lauf · ein Sync-Lauf
+        reconcile.py · trees.py       ← Sync: Entscheidung je Datei · Auflisten beider Seiten
 config.py   db.py   diff.py   proton.py
 ```
 
@@ -69,13 +71,20 @@ Gruppen (gleicher Ordner, höchstens 50 Dateien oder 256 MB); der Index wird **n
 aktualisiert, und nur mit Dateien, die der JSON-Bericht der CLI als erledigt ausweist — abgebrochene Läufe (Erstupload kann Tage dauern)
 setzen dadurch beim nächsten Mal einfach fort.
 
+Der **Sync** (`docs/superpowers/specs/2026-12-23-sync-design.md`) plant erst alle Sync-Ordner vollständig
+(`_plan`, ändert nichts) und führt dann aus. Der gemerkte Stand je Datei liegt in `sync_files`. Er wird
+nur nach nachweislich gelungener Aktion geschrieben, denn aus ihm folgen später Löschungen.
+
 ## Invarianten, die nicht gebrochen werden dürfen
 
 - **Preflight vor jeder Remote-Änderung.** Fehlt ein Mount (`os.path.ismount`) oder ist die
   Proton-Session abgelaufen, bricht der Lauf ab, *bevor* irgendetwas archiviert oder gelöscht wird.
   Ein leerer Mount darf nie als „alles gelöscht" durchgehen, ein nicht lesbarer Ordner auch nicht.
-- **Kein Löschen ohne Archiv.** Schlägt das Verschieben ins Archiv fehl, bleiben Datei und
+- **Kein Löschen ohne Archiv (Backup).** Schlägt das Verschieben ins Archiv fehl, bleiben Datei und
   Indexeintrag stehen. `filesystem delete` und `empty-trash` ruft das Tool nie auf.
+- **Sync: Unklar ist nicht gelöscht.** Eine unvollständige Auflistung, ein leerer oder ausgehängter Ordner
+  bricht den Lauf ab. Gelöscht wird nur über Papierkörbe und nur, was auf der anderen Seite unverändert ist.
+  Änderungen an `reconcile.py`, `syncer.py` oder `trees.py` immer auch gegen `tests/test_sync_random.py` prüfen.
 - **Tests brauchen nie ein echtes Proton-Konto.** Die CLI wird durch das ausführbare Fake-Skript
   `tests/fakes/proton-drive` ersetzt (Remote-Zustand als JSON in `$FAKE_REMOTE`).
 - **Alle Pfade sind per Env übersteuerbar**, damit Tests isoliert bleiben:
