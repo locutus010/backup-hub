@@ -21,7 +21,6 @@ def test_save_and_load_roundtrip():
     cfg = Config(
         remote_root="/my-files/b/nas",
         archive_root="/my-files/b/archiv",
-        schedule="*-*-* 02:00:00",
         sources=[Source("fotos", "/mnt/nas/fotos", "fotos", require_mount=False)],
     )
     config.save(cfg)
@@ -65,10 +64,9 @@ def sync(name="s", local="/mnt/s", remote="/my-files/S"):
 
 
 def test_sync_pairs_roundtrip():
-    cfg = Config(sync=[SyncPair("doku", "/mnt/nas/doku", "/my-files/Doku", require_mount=False)], sync_schedule="*:0/30")
+    cfg = Config(sync=[SyncPair("doku", "/mnt/nas/doku", "/my-files/Doku", require_mount=False)])
     config.save(cfg)
     assert config.load() == cfg
-    assert Config().sync_schedule == "hourly"
 
 
 @pytest.mark.parametrize("cfg, text", [

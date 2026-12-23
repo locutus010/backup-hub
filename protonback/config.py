@@ -76,9 +76,7 @@ class Config:
     # Reale Proton-Drive-Wurzel ist /my-files (siehe docs/proton-cli-findings.md)
     remote_root: str = "/my-files/backup/nas"
     archive_root: str = "/my-files/backup/archive"
-    schedule: str = "*-*-* 03:00:00"
     sources: list[Source] = field(default_factory=list)
-    sync_schedule: str = "hourly"
     sync: list[SyncPair] = field(default_factory=list)
 
     @property
@@ -107,9 +105,7 @@ def load(path: Path | None = None) -> Config:
     return Config(
         remote_root=general.get("remote_root", Config.remote_root),
         archive_root=general.get("archive_root", Config.archive_root),
-        schedule=general.get("schedule", Config.schedule),
         sources=[Source(**({"keep_days": keep_days} | s)) for s in data.get("sources", [])],
-        sync_schedule=general.get("sync_schedule", Config.sync_schedule),
         sync=[SyncPair(**s) for s in data.get("sync", [])],
     )
 
@@ -165,8 +161,6 @@ def save(cfg: Config, path: Path | None = None) -> None:
         "general": {
             "remote_root": cfg.remote_root,
             "archive_root": cfg.archive_root,
-            "schedule": cfg.schedule,
-            "sync_schedule": cfg.sync_schedule,
         },
         "sources": [asdict(s) for s in cfg.sources],
         "sync": [asdict(s) for s in cfg.sync],

@@ -159,6 +159,8 @@ def run_backup(cfg: Config, db: Database, client: ProtonClient, log: logging.Log
     if dry_run:
         words = {"new": "hochladen", "changed": "neue Version"}
         planned = [("ins Archiv", g.relpath) for g in deletions] + [(words[u.kind], u.relpath) for u in uploads]
+        for action, rp in planned:
+            log.info("%s: %s", action, _printable(rp))
         return RunResult(message=f"Probelauf: {len(planned)} Aktion(en), nichts geändert.",
                          planned=[(action, _printable(rp)) for action, rp in planned])
     return _Run(cfg, db, client, log, on_progress, now or datetime.now()).execute(deletions, uploads)

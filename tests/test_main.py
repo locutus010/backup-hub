@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -75,6 +76,18 @@ def test_bad_config_is_explained(capsys, text, message):
 def test_backup_is_the_default(source, remote, argv):
     assert cli.main(argv) == 0
     assert "/my-files/backup/nas/docs/a.txt" in remote.files
+
+
+def test_command_line_is_used(source, remote, monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["protonback", "sync"])
+    assert cli.main() == 1
+    assert "Keine Sync-Ordner" in capsys.readouterr().err
+
+
+def test_backup_dry_run_leaves_no_trace(source, remote, capsys):
+    assert cli.main(["backup", "--dry-run"]) == 0
+    assert "hochladen: a.txt" in capsys.readouterr().err
+    assert remote.files == {} and Database(config.state_dir() / "index.sqlite").runs() == []
 
 
 @pytest.fixture
@@ -162,34 +175,48 @@ def test_old_logs_are_removed(source, tmp_path):
 
 
 @pytest.fixture
-def units(monkeypatch):
-    seen = []
-    monkeypatch.setattr(cli.scheduler, "install", lambda *args, **kw: seen.append(("install", *args, *kw.values())))
-    monkeypatch.setattr(cli.scheduler, "remove", lambda unit: seen.append(("remove", unit)))
-    monkeypatch.setattr(cli.scheduler, "next_run", lambda unit: "morgen")
-    return seen
+def two(tmp_path, remote, notes):
+    """Zwei Backups, von denen das erste scheitert, und ein Sync."""
+    for name in ("eins", "zwei", "sync"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "x.txt").write_text(name)
+    config.save(Config(sources=[Source("eins", str(tmp_path / "eins"), "eins"),
+                                Source("zwei", str(tmp_path / "zwei"), "zwei", require_mount=False)],
+                       sync=[SyncPair("s", str(tmp_path / "sync"), "/my-files/S", require_mount=False)]))
 
 
-def test_timer_installs_only_backup(source, units, capsys):
-    assert cli.main(["timer"]) == 0
-    assert units == [("install", "protonback", "*-*-* 03:00:00", "backup", True), ("remove", "protonback-sync")]
-    assert "morgen" in capsys.readouterr().out
+def all_runs():
+    return Database(config.state_dir() / "index.sqlite").runs()
 
 
-def test_timer_installs_only_sync(pair, units):
-    assert cli.main(["timer"]) == 0
-    assert units == [("remove", "protonback"), ("install", "protonback-sync", "hourly", "sync", False)]
+def test_all_jobs_of_a_kind_run_even_if_one_fails(two, remote, notes):
+    assert cli.main([]) == 1
+    assert {(r.job, r.status) for r in all_runs()} == {(config.load().sources[0].id, "failed"),
+                                                      (config.load().sources[1].id, "ok")}
+    assert "/my-files/backup/nas/zwei/x.txt" in remote.files and "/my-files/S/x.txt" not in remote.files
+    assert len(notes) == 1 and "eins" in notes[0]
+    assert len({r.log_path for r in all_runs()}) == 2
 
 
-def test_timer_without_any_folder_is_explained(units, capsys):
-    assert cli.main(["timer"]) == 1
-    assert units == [] and "Nichts konfiguriert" in capsys.readouterr().err
+def test_job_option_runs_only_that_job(two, remote):
+    assert cli.main(["backup", "--job", "zwei"]) == 0
+    assert [r.job for r in all_runs()] == [config.load().sources[1].id]
 
 
-def test_timer_explains_invalid_schedule(source, units, monkeypatch, capsys):
-    def reject(unit, schedule, command, retry):
-        raise ValueError(f"Ungültiger Zeitplan: {schedule}")
+@pytest.mark.parametrize("argv", [["backup", "--job", "s"], ["sync", "--job", "eins"]])
+def test_unknown_job_is_explained(two, capsys, argv):
+    assert cli.main(argv) == 1
+    assert argv[2] in capsys.readouterr().err and all_runs() == []
 
-    monkeypatch.setattr(cli.scheduler, "install", reject)
-    assert cli.main(["timer"]) == 1
-    assert "Ungültiger Zeitplan" in capsys.readouterr().err
+
+def test_blocked_run_stores_deletions_as_details(pair, remote):
+    for i in range(12):
+        (pair / f"f{i}").write_text(str(i))
+    cli.main(["sync"])
+    for i in range(12):
+        (pair / f"f{i}").unlink()
+    cli.main(["sync"])
+    [run] = all_runs()[:1]
+    deletions = json.loads(run.details)["deletions"]
+    assert run.status == "failed" and len(deletions) == 12
+    assert ["in der Cloud löschen", "f0"] in deletions

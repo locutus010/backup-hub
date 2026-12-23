@@ -499,3 +499,41 @@ def test_pattern_characters_and_umlauts_travel(env, remote):
     remote.put(f"{C}/Wolke {{1}}/-ü [2] *?.txt", "y")
     assert counts(env.run()) == (1, 1, 0, 0, 0, 0)
     env.settled()
+
+
+def test_approval_covers_only_shown_deletions(fresh):
+    for i in range(20):
+        fresh.write(f"f{i}", str(i))
+    fresh.run()
+    for i in range(12):
+        (fresh.nas / f"f{i}").unlink()
+    shown = fresh.run()
+    assert shown.blocked and len(shown.planned) == 12 and shown.deleted_remote == 0
+    (fresh.nas / "f12").unlink()
+    again = fresh.run(approved=set(shown.planned))
+    assert again.blocked and len(again.planned) == 13 and len(fresh.cloud()) == 20
+    fresh.write("f12", "12")
+    fresh.write("f0", "0")  # eine Löschung weniger ist in Ordnung
+    result = fresh.run(approved=set(again.planned))
+    assert (result.status, result.blocked, result.deleted_remote) == ("ok", False, 11)
+
+
+def test_dry_run_lists_all_actions(env, remote):
+    env.write("hoch.txt", "x")
+    remote.drop(f"{C}/sub")
+    result = env.run(dry_run=True)
+    assert result.planned == [("hochladen", "hoch.txt"), ("auf dem NAS löschen", "sub/b.txt")]
+
+
+def test_cancelled_sync_continues_next_time(env, remote):
+    env.write("eins/a", "1")
+    env.write("zwei/b", "2")
+
+    def stop(progress):
+        if progress.done == 1:
+            raise engine.Cancelled
+
+    result = env.run(on_progress=stop)
+    assert (result.status, result.message, result.uploaded) == ("stopped", "Angehalten.", 1)
+    assert env.run().uploaded == 1
+    env.settled()

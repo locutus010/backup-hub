@@ -3,32 +3,32 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+from collections.abc import Sequence
 
-from protonback import config, scheduler
+from protonback import config
 from protonback.db import AlreadyRunning, Database
 from protonback.proton import ProtonClient
-from protonback.runner import execute_run, execute_sync
+from protonback.runner import execute_job
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="protonback", description="NAS-Backup und Sync mit Proton Drive")
     sub = parser.add_subparsers(dest="command")
-    sub.add_parser("backup", aliases=["run"], help="Backup mit Versionen und Archiv (Standard)")
+    backup = sub.add_parser("backup", aliases=["run"], help="Backup mit Versionen und Archiv (Standard)")
     sync = sub.add_parser("sync", help="Ordner in beide Richtungen abgleichen, auch Löschungen")
-    sync.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts ändern")
+    for command in (backup, sync):
+        command.add_argument("--job", metavar="NAME", help="nur diesen Job")
+        command.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts ändern")
     sync.add_argument("--force", action="store_true", help="auch ungewöhnlich viele Löschungen ausführen")
-    sub.add_parser("timer", help="Zeitpläne aus der Konfiguration als systemd-Timer einrichten")
-    args = parser.parse_args(argv)
+    args = parser.parse_args((sys.argv[1:] if argv is None else argv) or ["backup"])
     try:
         cfg = config.load()
         config.validate(cfg)
     except (ValueError, TypeError) as exc:
         return _fail(f"Konfiguration ungültig ({config.config_path()}): {exc}")
-    if args.command == "timer":
-        return timer_command(cfg)
     if args.command == "sync":
-        return sync_command(cfg, args.dry_run, args.force)
-    return backup_command(cfg)
+        return run_jobs(cfg.sync, "Keine Sync-Ordner", cfg, args.job, args.dry_run, args.force)
+    return run_jobs(cfg.sources, "Keine Quellen für das Backup", cfg, args.job, args.dry_run)
 
 
 def _fail(message: str) -> int:
@@ -36,53 +36,27 @@ def _fail(message: str) -> int:
     return 1
 
 
-def timer_command(cfg: config.Config) -> int:
-    if not cfg.sources and not cfg.sync:
-        return _fail(f"Nichts konfiguriert: {config.config_path()}")
-    try:
-        for unit, wanted, schedule, command, retry in (
-                ("protonback", cfg.sources, cfg.schedule, "backup", True),
-                ("protonback-sync", cfg.sync, cfg.sync_schedule, "sync", False)):
-            if wanted:
-                scheduler.install(unit, schedule, command, retry)
-                print(f"Timer für {command} aktiv, nächster Lauf: {scheduler.next_run(unit)}")
-            else:
-                scheduler.remove(unit)
-    except ValueError as exc:
-        return _fail(str(exc))
-    except (OSError, subprocess.CalledProcessError) as exc:
-        return _fail(f"Timer konnte nicht eingerichtet werden: {getattr(exc, 'stderr', None) or exc}")
-    return 0
-
-
-def backup_command(cfg: config.Config) -> int:
-    if not cfg.sources:
-        return _fail(f"Keine Quellen für das Backup konfiguriert: {config.config_path()}")
+def run_jobs(jobs: Sequence[config.Job], nothing: str, cfg: config.Config, name: str | None, dry_run: bool,
+             force: bool = False) -> int:
+    if not jobs:
+        return _fail(f"{nothing} konfiguriert: {config.config_path()}")
+    chosen = [job for job in jobs if name in (None, job.name)]
+    if not chosen:
+        return _fail(f"Diesen Job gibt es nicht: {name}")
     db = Database(config.state_dir() / "index.sqlite")
-    try:
-        result = execute_run(cfg, db, ProtonClient(), console=True)
-    except AlreadyRunning as exc:
-        return _fail(str(exc))
-    if result.status == "ok":
-        return 0
-    notify(f"Backup: {result.status} — {result.message}")
-    return 1
-
-
-def sync_command(cfg: config.Config, dry_run: bool, force: bool) -> int:
-    if not cfg.sync:
-        return _fail(f"Keine Sync-Ordner konfiguriert: {config.config_path()}")
-    db = Database(config.state_dir() / "index.sqlite")
-    previous = db.last_runs(1, mode="sync")
-    try:
-        result = execute_sync(cfg, db, ProtonClient(), console=True, dry_run=dry_run, force=force)
-    except AlreadyRunning as exc:
-        return _fail(str(exc))
-    # Der Sync läuft oft: denselben Fehler nicht bei jedem Lauf erneut melden.
-    news = result.status != "ok" and not (previous and previous[0].message == result.message)
-    if not dry_run and (news or result.conflicts):
-        notify(f"Sync: {result.status} — {result.message}")
-    return 0 if result.status == "ok" else 1
+    ok = True
+    for job in chosen:
+        previous = db.runs(job=job.id, limit=1)
+        try:
+            result = execute_job(cfg, job, db, ProtonClient(), console=True, dry_run=dry_run, force=force)
+        except AlreadyRunning as exc:
+            return _fail(str(exc))
+        ok = ok and result.status == "ok"
+        # Der Sync läuft oft: denselben Fehler nicht bei jedem Lauf erneut melden.
+        repeated = config.kind(job) == "sync" and previous and previous[0].message == result.message
+        if not dry_run and ((result.status != "ok" and not repeated) or getattr(result, "conflicts", 0)):
+            notify(f"{job.name}: {result.message}")
+    return 0 if ok else 1
 
 
 def notify(body: str) -> None:

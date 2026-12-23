@@ -25,6 +25,7 @@ MAX_DELETE_SHARE = 0.2
 SHARE_FROM = 10  # darunter zählt der Anteil nicht, sonst stoppen kleine Ordner ständig
 TRASH_DAYS = 30
 ORDER = (Action.CONFLICT, Action.UPLOAD, Action.DOWNLOAD, Action.TRASH_LOCAL, Action.TRASH_REMOTE)
+DELETIONS = (Action.TRASH_LOCAL, Action.TRASH_REMOTE)
 
 
 @dataclass
@@ -37,6 +38,8 @@ class SyncResult:
     deleted_remote: int = 0
     conflicts: int = 0
     failed: int = 0
+    planned: list[tuple[str, str]] = field(default_factory=list)  # Probelauf: alles; Notbremse: die Löschungen
+    blocked: bool = False  # die Notbremse hat ausgelöst
 
 
 class _Stop(Exception):
@@ -77,8 +80,8 @@ class _Plan:
     def work(self) -> Path:
         return self.root / WORK_DIR
 
-    def deletions(self) -> list[str]:
-        return self.actions[Action.TRASH_LOCAL] + self.actions[Action.TRASH_REMOTE]
+    def listed(self, actions: tuple[Action, ...]) -> list[tuple[str, str]]:
+        return [(action.value, name) for action in actions for name in self.actions[action]]
 
     def hidden_in_cloud(self, key: str) -> bool:
         """Könnte in der Cloud da sein, nur mit unlesbarem Namen."""
@@ -88,7 +91,8 @@ class _Plan:
 def run_sync(cfg: Config, db: Database, client: ProtonClient, log: logging.Logger, *,
              dry_run: bool = False, force: bool = False,
              on_progress: Callable[[Progress], None] | None = None,
-             now: datetime | None = None) -> SyncResult:
+             now: datetime | None = None, approved: set[tuple[str, str]] | None = None) -> SyncResult:
+    """approved: Löschungen (Aktion, Pfad), die der Nutzer gesehen und freigegeben hat."""
     run = _Run(cfg, db, client, log, on_progress, now or datetime.now())
     try:
         run.preflight()
@@ -96,17 +100,26 @@ def run_sync(cfg: Config, db: Database, client: ProtonClient, log: logging.Logge
         problem = engine._check_sources(run.folders)
         if problem:  # ein NAS, das beim Auflisten verschwand, darf nicht als leer gelten
             raise _Stop(problem)
-        blocked = [p for p in plans if _brake(p)]
-        if dry_run or (blocked and not force):
+        allowed = approved or set()
+        blocked = [p for p in plans if not force and _brake(p) and not set(p.listed(DELETIONS)) <= allowed]
+        if dry_run or blocked:
             for plan in plans if dry_run else blocked:
                 _announce(plan, log)
-        if blocked and not force:
-            what = ", ".join(f"{p.pair.name}: {len(p.deletions())} von {len(p.base)}" for p in blocked)
-            raise _Stop(f"Notbremse, zu viele Löschungen ({what}). Liste im Log prüfen, dann mit --force bestätigen.")
         if dry_run:
-            total = sum(len(p.actions[a]) for p in plans for a in ORDER)
-            return SyncResult(message=f"Probelauf: {total} Aktion(en), nichts geändert.")
+            run.result.planned = [item for p in plans for item in p.listed(ORDER)]
+        if blocked:
+            run.result.blocked = True
+            run.result.planned = run.result.planned or [item for p in blocked for item in p.listed(DELETIONS)]
+            what = ", ".join(f"{p.pair.name}: {len(p.listed(DELETIONS))} von {len(p.base)}" for p in blocked)
+            raise _Stop(f"Notbremse, zu viele Löschungen ({what}). "
+                        "Liste im Log prüfen, dann mit --force bestätigen.")
+        if dry_run:
+            run.result.message = f"Probelauf: {len(run.result.planned)} Aktion(en), nichts geändert."
+            return run.result
         run.execute(plans)
+    except engine.Cancelled:
+        run.result.status, run.result.message = "stopped", "Angehalten."
+        return run.result
     except _Stop as stop:
         run.result.status, run.result.message = "failed", str(stop)
         return run.result
@@ -190,14 +203,13 @@ def _downloaded_sha1(client: ProtonClient, cloud_path: str) -> str:
 
 
 def _brake(plan: _Plan) -> bool:
-    count = len(plan.deletions())
+    count = len(plan.listed(DELETIONS))
     return count > MAX_DELETES or (count > SHARE_FROM and count > MAX_DELETE_SHARE * len(plan.base))
 
 
 def _announce(plan: _Plan, log: logging.Logger) -> None:
-    for action in ORDER:
-        for name in plan.actions[action]:
-            log.info("%s: %s: %s", plan.pair.name, action.value, name)
+    for action, name in plan.listed(ORDER):
+        log.info("%s: %s: %s", plan.pair.name, action, name)
 
 
 class _Run:
