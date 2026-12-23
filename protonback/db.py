@@ -179,7 +179,7 @@ class AlreadyRunning(RuntimeError):
 
 
 class RunLock:
-    """Exklusiver Datei-Lock, verhindert parallele Backup-Läufe."""
+    """Exklusiver Datei-Lock, verhindert parallele Läufe derselben Art."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -193,7 +193,7 @@ class RunLock:
         except BlockingIOError:
             self._fh.close()
             self._fh = None
-            raise AlreadyRunning("Ein Backup-Lauf ist bereits aktiv.")
+            raise AlreadyRunning("Ein Lauf dieser Art ist bereits aktiv.")
         except OSError:
             self._fh.close()
             self._fh = None
