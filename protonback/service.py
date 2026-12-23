@@ -233,10 +233,10 @@ class Service:
     def _approval(self, job_id: str, run_id: int) -> set[tuple[str, str]]:
         with closing(open_db()) as db:
             last = _last_finished(db, job_id)
-        deletions = _deletions(last)
-        if not last or last.id != run_id or not deletions:
+        shown = deletions(last)
+        if not last or last.id != run_id or not shown:
             raise ValueError("Diese Liste ist nicht mehr aktuell. Bitte prüfe sie noch einmal.")
-        return {(action, path) for action, path in deletions}
+        return {(action, path) for action, path in shown}
 
     def check_job(self, job_id: str) -> None:
         self._enqueue(_Order(job_id, check=True))
@@ -313,7 +313,7 @@ class Service:
             "last_run": run_summary(last) if last else None,
             "next_at": plan.next_at if plan and not job.paused else None,
             "check": self._checks.get(job.id), "problem": problem,
-            "blocked_run": last.id if last and _deletions(last) else None,
+            "blocked_run": last.id if last and deletions(last) else None,
         }
 
 
@@ -333,14 +333,14 @@ class _Client(ProtonClient):
 def run_summary(run: RunRow) -> dict:
     data = asdict(run)
     del data["log_path"], data["details"]
-    return data | {"conflicts": _details(run).get("conflicts", 0), "deletions": len(_deletions(run))}
+    return data | {"conflicts": _details(run).get("conflicts", 0), "deletions": len(deletions(run))}
 
 
 def _details(run: RunRow | None) -> dict:
     return json.loads(run.details) if run and run.details else {}
 
 
-def _deletions(run: RunRow | None) -> list[list[str]]:
+def deletions(run: RunRow | None) -> list[list[str]]:
     return _details(run).get("deletions", [])
 
 

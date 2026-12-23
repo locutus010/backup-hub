@@ -1,0 +1,307 @@
+"""Die JSON-Schnittstelle: Adressen und was sie tun. HTTP selbst steckt in server.py."""
+from __future__ import annotations
+
+import os
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from protonback import config
+from protonback.config import Job, Source, SyncPair
+from protonback.diff import WORK_DIR
+from protonback.login import Connection, Login
+from protonback.proton import ProtonClient
+from protonback.service import Service, deletions, open_db, run_summary
+from protonback.web.auth import SESSION_SECONDS, Auth
+
+LOG_CHUNK = 256 * 1024
+PAGE = 50
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str, headers: dict[str, str] | None = None):
+        super().__init__(message)
+        self.status, self.headers = status, headers or {}
+
+
+@dataclass
+class App:
+    service: Service
+    auth: Auth
+    login: Login
+    connection: Connection
+
+
+@dataclass
+class Request:
+    app: App
+    params: dict[str, str]
+    query: dict[str, str]
+    body: dict
+    token: str
+    new_token: str | None = None  # setzt das Cookie; "" löscht es
+
+    def text(self, name: str) -> str:
+        return self._typed(name, str)
+
+    def _typed(self, name: str, kind: type):
+        value = self.body.get(name)
+        if type(value) is not kind:
+            raise ApiError(400, f"Angabe fehlt oder ist ungültig: {name}")
+        return value
+
+
+@dataclass
+class Route:
+    method: str
+    path: str  # <id> = Job, <n> = Zahl
+    run: Callable[[Request], object]
+    public: bool = False
+
+
+ROUTES: list[Route] = []
+
+
+def route(method: str, path: str, *, public: bool = False):
+    def add(fn: Callable[[Request], object]):
+        ROUTES.append(Route(method, path, fn, public))
+        return fn
+    return add
+
+
+def cookie(token: str) -> str:
+    age = SESSION_SECONDS if token else 0
+    return f"pb_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={age}"
+
+
+# --- Anmeldung
+
+@route("GET", "/health", public=True)
+def health(r: Request):
+    return {"ok": True}
+
+
+@route("GET", "/api/state", public=True)
+def state(r: Request):
+    return {"setup": not r.app.auth.ready, "signed_in": r.app.auth.valid(r.token)}
+
+
+@route("POST", "/api/setup", public=True)
+def setup(r: Request):
+    password = r.text("password")
+    r.app.auth.set_up(r.text("code"), password)
+    r.new_token = r.app.auth.login(password)
+    return {}
+
+
+@route("POST", "/api/login", public=True)
+def sign_in(r: Request):
+    r.new_token = r.app.auth.login(r.text("password"))
+    if not r.new_token:
+        raise ApiError(401, "Das Passwort stimmt nicht.")
+    return {}
+
+
+@route("POST", "/api/logout")
+def sign_out(r: Request):
+    r.app.auth.logout(r.token)
+    r.new_token = ""
+    return {}
+
+
+@route("POST", "/api/password")
+def change_password(r: Request):
+    new = r.text("new")
+    if not r.app.auth.login(r.text("old")):
+        raise ApiError(400, "Das bisherige Passwort stimmt nicht.")
+    r.app.auth.change(new)
+    r.new_token = r.app.auth.login(new)
+    return {}
+
+
+# --- Jobs
+
+@route("GET", "/api/status")
+def status(r: Request):
+    return r.app.service.status() | {"proton": r.app.connection.state()}
+
+
+def _job(r: Request, old: Job | None = None) -> Job:
+    kind, name, local = r.text("kind"), r.text("name").strip(), r.text("local_path")
+    values = {"name": name, "local_path": local, "remote_path": r.text("remote_path").strip(),
+              "schedule": r.text("schedule"), "paused": r._typed("paused", bool)}
+    if not name:
+        raise ApiError(400, "Der Job braucht einen Namen.")
+    if old:
+        values |= {"id": old.id, "require_mount": old.require_mount}
+    if kind == "backup":
+        job: Job = Source(**values, keep_days=r._typed("keep_days", int))
+    elif kind == "sync":
+        job = SyncPair(**values)
+    else:
+        raise ApiError(400, "Unbekannte Art von Job.")
+    if (not old or old.local_path != local) and os.path.isabs(local) and "\0" not in local \
+            and _inside_nas(local) and not os.path.isdir(local):
+        raise ApiError(400, f"Diesen NAS-Ordner gibt es nicht: {local}")
+    return job
+
+
+def _shown(r: Request, job: Job) -> dict:
+    return next(j for j in r.app.service.status()["jobs"] if j["id"] == job.id)
+
+
+@route("POST", "/api/jobs")
+def add_job(r: Request):
+    return _shown(r, r.app.service.add_job(_job(r)))
+
+
+@route("PUT", "/api/jobs/<id>")
+def change_job(r: Request):
+    return _shown(r, r.app.service.update_job(_job(r, config.load().job(r.params["id"]))))
+
+
+@route("DELETE", "/api/jobs/<id>")
+def delete_job(r: Request):
+    r.app.service.delete_job(r.params["id"])
+    return {}
+
+
+@route("POST", "/api/jobs/<id>/run")
+def run_job(r: Request):
+    approved = r._typed("approved_run", int) if "approved_run" in r.body else None
+    r.app.service.run_job(r.params["id"], approved_run=approved)
+    return {}
+
+
+@route("POST", "/api/jobs/<id>/check")
+def check_job(r: Request):
+    r.app.service.check_job(r.params["id"])
+    return {}
+
+
+@route("POST", "/api/jobs/<id>/cancel")
+def cancel_job(r: Request):
+    r.app.service.cancel(r.params["id"])
+    return {}
+
+
+# --- Läufe
+
+def _number(text: str | None, name: str) -> int | None:
+    if text is None:
+        return None
+    if not text.isascii() or not text.isdigit() or len(text) > 15:
+        raise ApiError(400, f"Ungültige Zahl: {name}")
+    return int(text)
+
+
+@route("GET", "/api/runs")
+def runs(r: Request):
+    names = {job.id: job.name for job in config.load().jobs}
+    with closing(open_db()) as db:
+        found = db.runs(job=r.query.get("job"), before=_number(r.query.get("before"), "before"), limit=PAGE)
+    return {"runs": [run_summary(run) | {"job_name": names.get(run.job, "Gelöschter Job")} for run in found]}
+
+
+def _run(r: Request):
+    with closing(open_db()) as db:
+        run = db.run(int(r.params["n"]))
+    if not run:
+        raise ApiError(404, "Diesen Lauf gibt es nicht.")
+    return run
+
+
+@route("GET", "/api/runs/<n>")
+def run_details(r: Request):
+    run = _run(r)
+    return run_summary(run) | {"deletions": deletions(run)}
+
+
+@route("GET", "/api/runs/<n>/log")
+def run_log(r: Request):
+    run, offset = _run(r), _number(r.query.get("offset", "0"), "offset")
+    try:
+        with open(run.log_path, "rb") as fh:
+            fh.seek(offset)
+            data = fh.read(LOG_CHUNK)
+    except OSError:
+        data = b""  # Logs werden nach 30 Tagen gelöscht
+    if len(data) == LOG_CHUNK and b"\n" in data:
+        data = data[:data.rindex(b"\n") + 1]
+    return {"text": data.decode("utf-8", "replace"), "next": offset + len(data), "running": run.status == "running"}
+
+
+# --- Ordnerauswahl
+
+def nas_root() -> str:
+    return os.path.realpath(os.environ["PROTONBACK_NAS_ROOT"])
+
+
+def _inside_nas(path: str) -> bool:
+    root, real = nas_root(), os.path.realpath(path)
+    return real == root or real.startswith(root + "/")
+
+
+@route("GET", "/api/folders/nas")
+def nas_folders(r: Request):
+    root = os.path.normpath(os.environ["PROTONBACK_NAS_ROOT"])
+    path = r.query.get("path") or root
+    if "\0" in path or os.path.normpath(path) != path or not (path == root or path.startswith(root + "/")) \
+            or not _inside_nas(path):
+        raise ApiError(400, "Dieser Ordner liegt nicht im NAS-Bereich.")
+    try:
+        with os.scandir(path) as entries:
+            names = sorted((e.name for e in entries if e.is_dir(follow_symlinks=False) and e.name != WORK_DIR),
+                           key=str.casefold)
+    except FileNotFoundError:
+        raise ApiError(404, "Diesen Ordner gibt es nicht mehr.")
+    except OSError as exc:
+        raise ApiError(400, f"Ordner nicht lesbar: {exc.strerror}")
+    return {"path": path, "parent": None if path == root else str(Path(path).parent),
+            "folders": [{"name": n, "path": f"{path}/{n}"} for n in names]}
+
+
+@route("GET", "/api/folders/cloud")
+def cloud_folders(r: Request):
+    path = r.query.get("path") or "/my-files"
+    parts = path.split("/")
+    if parts[:2] != ["", "my-files"] or {"", ".", ".."} & set(parts[1:]):
+        raise ApiError(400, "Dieser Ordner liegt nicht unter /my-files.")
+    names = sorted((n["name"]["value"] for n in ProtonClient().nodes(path)
+                    if n.get("type") == "folder" and n.get("name", {}).get("ok") and "/" not in n["name"]["value"]),
+                   key=str.casefold)
+    return {"path": path, "parent": path.rsplit("/", 1)[0] if len(parts) > 2 else None,
+            "folders": [{"name": n, "path": f"{path}/{n}"} for n in names]}
+
+
+# --- Einstellungen und Proton
+
+@route("GET", "/api/settings")
+def settings(r: Request):
+    cfg = config.load()
+    return {"remote_root": cfg.remote_root, "archive_root": cfg.archive_root,
+            "nas_root": os.environ["PROTONBACK_NAS_ROOT"]}
+
+
+@route("PUT", "/api/settings")
+def change_settings(r: Request):
+    r.app.service.update_settings(r.text("remote_root").rstrip("/"), r.text("archive_root").rstrip("/"))
+    return settings(r)
+
+
+@route("GET", "/api/proton")
+def proton(r: Request):
+    return {"connection": r.app.connection.state(), "login": r.app.login.state()}
+
+
+@route("POST", "/api/proton/login")
+def proton_login(r: Request):
+    r.app.login.start()
+    return {}
+
+
+@route("POST", "/api/proton/cancel")
+def proton_cancel(r: Request):
+    r.app.login.cancel()
+    return {}

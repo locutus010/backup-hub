@@ -2,15 +2,22 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import logging
+import os
+import signal
 import subprocess
 import sys
+import threading
 from collections.abc import Sequence
 
 from protonback import config
 from protonback.db import AlreadyRunning, Database
 from protonback.proton import ProtonClient
 from protonback.runner import execute_job
+from protonback.login import Login
+from protonback.service import Service
 from protonback.web.auth import Auth
+from protonback.web.server import create_server
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -22,8 +29,13 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--job", metavar="NAME", help="nur diesen Job")
         command.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts ändern")
     sync.add_argument("--force", action="store_true", help="auch ungewöhnlich viele Löschungen ausführen")
+    web = sub.add_parser("web", help="Weboberfläche und Zeitpläne starten")
+    web.add_argument("--host", default="127.0.0.1", help="0.0.0.0 = im ganzen Netz erreichbar")
+    web.add_argument("--port", type=int, default=8765)
     sub.add_parser("password", help="Passwort der Weboberfläche festlegen oder ändern")
     args = parser.parse_args((sys.argv[1:] if argv is None else argv) or ["backup"])
+    if args.command == "web":
+        return serve(args.host, args.port)
     if args.command == "password":
         return set_password()
     try:
@@ -39,6 +51,40 @@ def main(argv: list[str] | None = None) -> int:
 def _fail(message: str) -> int:
     print(message, file=sys.stderr)
     return 1
+
+
+def serve(host: str, port: int) -> int:
+    root = os.environ.get("PROTONBACK_NAS_ROOT")
+    if not root or not os.path.isdir(root):
+        return _fail("PROTONBACK_NAS_ROOT muss den Ordner nennen, unter dem die NAS-Freigaben liegen.")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    log = logging.getLogger("protonback")
+    folder = config.config_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.chmod(0o700)  # hier liegt im Container auch die Proton-Sitzung
+    except OSError as exc:
+        log.warning("Rechte von %s nicht einschränkbar: %s", folder, exc)
+    auth, service, login = Auth(folder / "auth.json"), Service(), Login()
+    try:
+        server = create_server(host, port, service, auth, login)
+    except OSError as exc:
+        return _fail(f"Port {port} ist nicht verfügbar: {exc}")
+    # shutdown() wartet auf serve_forever und darf deshalb nicht im selben Thread laufen.
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
+    service.start()
+    log.info("Weboberfläche bereit: http://%s:%d", host, port)
+    if not auth.ready:
+        log.info("Einmalcode für die erste Anmeldung: %s", auth.setup_code())
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    log.info("Beende, laufende Jobs werden angehalten …")
+    login.cancel()
+    server.server_close()
+    service.stop()
+    return 0
 
 
 def set_password() -> int:

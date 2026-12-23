@@ -26,6 +26,10 @@ def config_path() -> Path:
     return config_dir() / "config.toml"
 
 
+class UnknownJob(KeyError):
+    pass
+
+
 def new_id() -> str:
     return secrets.token_hex(4)
 
@@ -87,7 +91,7 @@ class Config:
         for job in self.jobs:
             if job.id == job_id:
                 return job
-        raise KeyError(job_id)
+        raise UnknownJob(job_id)
 
     def only(self, job: Job) -> Config:
         """Dieselben Einstellungen mit genau einem Job."""
@@ -117,8 +121,10 @@ def validate(cfg: Config) -> None:
     for s in cfg.sources:
         if not s.name or not s.local_path or not s.remote_path.strip("/"):
             raise ValueError("Quelle unvollständig: Name, lokaler Pfad und Remote-Pfad sind Pflicht.")
+        if not _plain(s.remote_path.strip("/")):
+            raise ValueError(f"Cloud-Ordner ungültig: {s.remote_path}")
     for root in (cfg.remote_root, cfg.archive_root):
-        if not root.startswith("/my-files/"):
+        if not root.startswith("/my-files/") or not _plain(root[1:]):
             raise ValueError(f"Cloud-Pfad muss unter /my-files/ liegen: {root}")
     targets = [f"{cfg.remote_root.rstrip('/')}/{s.remote_path.strip('/')}/" for s in cfg.sources]
     targets.append(cfg.archive_root.rstrip("/") + "/")
@@ -132,6 +138,10 @@ def validate(cfg: Config) -> None:
     _no_overlap("Cloud-Pfade", targets + [p.remote_path.rstrip("/") + "/" for p in cfg.sync])
 
 
+def _plain(path: str) -> bool:
+    return not {"", ".", ".."} & set(path.rstrip("/").split("/"))
+
+
 def _validate_sync(pairs: list[SyncPair]) -> None:
     if len({p.name for p in pairs}) != len(pairs):
         raise ValueError("Sync-Namen müssen eindeutig sein.")
@@ -141,7 +151,7 @@ def _validate_sync(pairs: list[SyncPair]) -> None:
         if not os.path.isabs(p.local_path):
             raise ValueError(f"Lokaler Sync-Pfad muss absolut sein: {p.local_path}")
         parts = p.remote_path.rstrip("/").split("/")
-        if parts[:2] != ["", "my-files"] or len(parts) < 3 or {"", ".", ".."} & set(parts[1:]):
+        if parts[:2] != ["", "my-files"] or len(parts) < 3 or not _plain(p.remote_path[1:]):
             raise ValueError(f"Cloud-Pfad muss unter /my-files/ liegen: {p.remote_path}")
     _no_overlap("Lokale Sync-Ordner", [os.path.normpath(p.local_path) + "/" for p in pairs])
 

@@ -27,7 +27,7 @@ class Login:
         self._lock = threading.Lock()
         self._process: subprocess.Popen[str] | None = None
         self._state = {"state": "idle", "url": None, "message": ""}
-        self._on_connected = on_connected
+        self.on_connected = on_connected
 
     def state(self) -> dict:
         with self._lock:
@@ -91,7 +91,7 @@ class Login:
                                                  "wird er nicht angezeigt.")
         elif code == 0:
             if self._set(process, "connected"):
-                self._on_connected()
+                self.on_connected()
         else:
             self._set(process, "failed", message=f"Anmeldung gescheitert: {last or f'Exit-Code {code}'}")
 
