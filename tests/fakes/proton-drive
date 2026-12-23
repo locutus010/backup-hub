@@ -8,6 +8,7 @@
  "mtimes": {"/my-files/a.txt": 1767225600.0},
  "trashed": {},                               # Papierkorb: Pfad -> Versionen
  "broken": [], "no_sha1": [], "refuse": [],   # Pfade: list scheitert / keine Prüfsumme / trash lehnt ab
+ "refuse_copy": [],                           # Pfade: copy lehnt ab
  "raw_nodes": {"/my-files": [{...}]}}         # zusätzliche Knoten in einer Liste
 
 Bewusst streng wie das Original: Zielordner müssen existieren, ein Upload ohne
@@ -15,6 +16,7 @@ Konfliktstrategie und ein Verschieben auf einen belegten Namen schlagen fehl.
 Lokale Pfade mit [ * ? { sind Suchmuster, Cloud-Pfade nicht. move und trash melden
 Fehler einzelner Einträge nur im JSON, mit Exit 0.
 """
+import fcntl
 import glob
 import hashlib
 import json
@@ -33,6 +35,8 @@ def die(msg):
 
 
 def main():
+    lock = open(STATE.with_suffix(".lock"), "w")  # Tests rufen auch gleichzeitig auf
+    fcntl.flock(lock, fcntl.LOCK_EX)
     state = json.loads(STATE.read_text())
     folders, files = state["folders"], state["files"]
     group, cmd, *rest = sys.argv[1:]
@@ -152,6 +156,23 @@ def main():
                 continue
             files[target] = files.pop(src)
             report.append({"uid": src, "ok": True})
+        save()
+        print(json.dumps(report) if opts.get("-j") else "")
+    elif cmd == "copy":
+        *sources, parent = pos
+        for src in sources:
+            need(src, files)
+        need(parent, folders)
+        report = []
+        for src in sources:
+            target = f"{parent}/{src.rsplit('/', 1)[1]}"
+            if target in files or src in state.get("refuse_copy", []):
+                report.append({"uid": "uid:" + src, "ok": False,
+                               "error": {"name": "NodeWithSameNameExistsValidationError", "code": 2500}})
+                continue
+            files[target] = files[src][-1:]
+            state.setdefault("mtimes", {})[target] = state.get("mtimes", {}).get(src, 1767225600.0)
+            report.append({"uid": "uid:" + src, "newUid": "uid:" + target, "ok": True})
         save()
         print(json.dumps(report) if opts.get("-j") else "")
     elif cmd == "trash":

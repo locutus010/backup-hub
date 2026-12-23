@@ -128,7 +128,7 @@ def test_download_many(remote, tmp_path):
 
 
 def test_trash_many_reports_each_item(remote, monkeypatch):
-    monkeypatch.setattr(proton, "TRASH_BATCH", 2)
+    monkeypatch.setattr(proton, "NODE_BATCH", 2)
     for name in "abcde":
         remote.put(f"/my-files/{name}", name)
     remote.patch(refuse=["/my-files/b"])
@@ -188,3 +188,38 @@ def test_listing_survives_a_briefly_locked_cli_database(remote, monkeypatch):
     remote.patch(busy={"list": 99})
     with pytest.raises(ProtonError, match="SQLITE_BUSY"):
         ProtonClient().nodes("/my-files")
+
+
+def copy_items(*names):
+    return {f"uid:/my-files/{n}": f"/my-files/{n}" for n in names}
+
+
+def test_copy_many_keeps_source_and_reports_taken_names(remote):
+    remote.put("/my-files/a", "alt")
+    remote.put("/my-files/a", "neu")
+    remote.put("/my-files/b", "b")
+    remote.put("/my-files/ziel/b", "belegt")
+    failed = ProtonClient().copy_many(copy_items("a", "b"), "/my-files/ziel")
+    assert list(failed) == ["uid:/my-files/b"] and "SameName" in failed["uid:/my-files/b"]
+    assert remote.files["/my-files/ziel/a"] == ["neu"] and remote.files["/my-files/a"] == ["alt", "neu"]
+    assert remote.files["/my-files/ziel/b"] == ["belegt"]
+
+
+def test_copy_many_splits_into_batches(remote, monkeypatch):
+    monkeypatch.setattr(proton, "NODE_BATCH", 2)
+    for name in "abcde":
+        remote.put(f"/my-files/{name}", name)
+    remote.folder("/my-files/ziel")
+    client, calls = ProtonClient(), []
+    original = client._json
+    client._json = lambda *args: calls.append(args) or original(*args)
+    assert client.copy_many(copy_items(*"abcde"), "/my-files/ziel") == {}
+    assert len(calls) == 3 and "/my-files/ziel/e" in remote.files
+
+
+def test_copy_many_missing_source_fails_only_that_one(remote):
+    remote.put("/my-files/a", "a")
+    remote.folder("/my-files/ziel")
+    failed = ProtonClient().copy_many(copy_items("a", "fehlt"), "/my-files/ziel")
+    assert failed == {"uid:/my-files/fehlt": "in der Cloud nicht gefunden"}
+    assert "/my-files/ziel/a" in remote.files

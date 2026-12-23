@@ -12,7 +12,7 @@ from pathlib import Path
 
 QUERY_TIMEOUT = 300
 TRANSFER_TIMEOUT = 24 * 3600
-TRASH_BATCH = 50
+NODE_BATCH = 50
 BUSY_TRIES = 4
 BUSY_SLEEP = 0.5
 RENAMED = re.compile(r'["\\:?<>|*\x00-\x1f]')  # macht die CLI beim Download zu _
@@ -208,27 +208,35 @@ class ProtonClient:
 
     def trash_many(self, items: dict[str, str]) -> dict[str, str]:
         """{Kennung: Pfad} in den Papierkorb; liefert {Kennung: Grund} der gescheiterten."""
+        return self._many("trash", items)  # fehlende sind schon weg, Ziel erreicht
+
+    def copy_many(self, items: dict[str, str], target_dir: str) -> dict[str, str]:
+        """Kopiert {Kennung: Pfad} in einen vorhandenen Ordner; liefert {Kennung: Grund} der gescheiterten."""
+        return self._many("copy", items, target_dir, missing="in der Cloud nicht gefunden")
+
+    def _many(self, command: str, items: dict[str, str], *target: str, missing: str | None = None) -> dict[str, str]:
         failed: dict[str, str] = {}
         uids = [*items]
-        for start in range(0, len(uids), TRASH_BATCH):
-            batch = uids[start:start + TRASH_BATCH]
+        for start in range(0, len(uids), NODE_BATCH):
+            batch = {uid: items[uid] for uid in uids[start:start + NODE_BATCH]}
             try:
-                failed |= self._trash_batch({uid: items[uid] for uid in batch})
+                failed |= self._batch(command, batch, *target)
             except AuthError:
                 raise
             except NotFoundError:
-                if len(batch) == 1:
-                    continue  # schon weg, Ziel erreicht
-                for uid in batch:  # nur einer fehlt, die anderen einzeln
-                    failed |= self.trash_many({uid: items[uid]})
+                if len(batch) > 1:  # nur einer fehlt, die anderen einzeln
+                    for uid, path in batch.items():
+                        failed |= self._many(command, {uid: path}, *target, missing=missing)
+                elif missing:
+                    failed |= {uid: missing for uid in batch}
             except ProtonError as exc:
                 failed |= {uid: str(exc) for uid in batch}
         return failed
 
-    def _trash_batch(self, items: dict[str, str]) -> dict[str, str]:
-        report = self._json("filesystem", "trash", "-j", *items.values())
+    def _batch(self, command: str, items: dict[str, str], *target: str) -> dict[str, str]:
+        report = self._json("filesystem", command, "-j", *items.values(), *target)
         if not isinstance(report, list):
-            raise ProtonError(f"Unerwartete Antwort auf trash: {report}")
+            raise ProtonError(f"Unerwartete Antwort auf {command}: {report}")
         done = {item.get("uid"): item for item in report}
         return {uid: str(done.get(uid, {}).get("error", "keine Bestätigung von der CLI"))
                 for uid in items if done.get(uid, {}).get("ok") is not True}

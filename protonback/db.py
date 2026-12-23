@@ -28,7 +28,26 @@ CREATE TABLE IF NOT EXISTS runs (
     failed_count INTEGER NOT NULL DEFAULT 0,
     message TEXT NOT NULL DEFAULT '',
     log_path TEXT NOT NULL DEFAULT '',
-    mode TEXT NOT NULL DEFAULT 'backup'
+    mode TEXT NOT NULL DEFAULT 'backup',
+    job TEXT NOT NULL DEFAULT '',
+    details TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job TEXT NOT NULL,
+    relpath TEXT NOT NULL,
+    saved_at TEXT NOT NULL,
+    replaced_at TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    archive_path TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS versions_by_path ON versions (job, relpath);
+CREATE TABLE IF NOT EXISTS plan_state (
+    job TEXT PRIMARY KEY,
+    schedule TEXT NOT NULL,
+    next_at TEXT,
+    retries INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sync_files (
     pair TEXT NOT NULL,
@@ -74,6 +93,29 @@ class RunRow:
     message: str
     log_path: str
     mode: str = "backup"
+    job: str = ""
+    details: str = ""
+
+
+@dataclass(frozen=True)
+class Version:
+    """Eine alte Fassung im Archiv."""
+
+    id: int
+    job: str
+    relpath: str
+    saved_at: str  # wann diese Fassung gesichert wurde
+    replaced_at: str  # wann sie abgelöst wurde
+    size: int
+    kind: str  # "changed" oder "deleted"
+    archive_path: str
+
+
+@dataclass(frozen=True)
+class PlanState:
+    schedule: str  # Zeitplan, zu dem next_at gehört
+    next_at: str | None
+    retries: int
 
 
 class Database:
@@ -82,9 +124,12 @@ class Database:
         # check_same_thread=False: TUI-Worker-Thread schreibt, Run-Lock serialisiert Läufe
         self.conn = sqlite3.connect(path, check_same_thread=False, timeout=60)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode = WAL")  # Lesen, während ein Lauf schreibt
         self.conn.executescript(SCHEMA)
-        if "mode" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(runs)")}:
-            self.conn.execute("ALTER TABLE runs ADD COLUMN mode TEXT NOT NULL DEFAULT 'backup'")
+        present = {r["name"] for r in self.conn.execute("PRAGMA table_info(runs)")}
+        for column, default in (("mode", "backup"), ("job", ""), ("details", "")):
+            if column not in present:
+                self.conn.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}'")
 
     def _write(self, sql: str, values: tuple) -> sqlite3.Cursor:
         with self.conn:
@@ -134,10 +179,10 @@ class Database:
         )
         self.conn.commit()
 
-    def start_run(self, log_path: str, mode: str = "backup") -> int:
+    def start_run(self, log_path: str, mode: str = "backup", job: str = "") -> int:
         cur = self.conn.execute(
-            "INSERT INTO runs (started_at, status, log_path, mode) VALUES (?, 'running', ?, ?)",
-            (_now(), log_path, mode),
+            "INSERT INTO runs (started_at, status, log_path, mode, job) VALUES (?, 'running', ?, ?, ?)",
+            (_now(), log_path, mode, job),
         )
         self.conn.commit()
         return cur.lastrowid
@@ -152,11 +197,12 @@ class Database:
         deleted: int = 0,
         failed: int = 0,
         message: str = "",
+        details: str = "",
     ) -> None:
         self.conn.execute(
             "UPDATE runs SET finished_at=?, status=?, new_count=?, changed_count=?,"
-            " deleted_count=?, failed_count=?, message=? WHERE id=?",
-            (_now(), status, new, changed, deleted, failed, message, run_id),
+            " deleted_count=?, failed_count=?, message=?, details=? WHERE id=?",
+            (_now(), status, new, changed, deleted, failed, message, details, run_id),
         )
         self.conn.commit()
 
@@ -172,6 +218,57 @@ class Database:
             "SELECT * FROM runs WHERE ? IS NULL OR mode = ? ORDER BY id DESC LIMIT ?", (mode, mode, limit)
         )
         return [RunRow(**dict(r)) for r in rows]
+
+    def runs(self, *, job: str | None = None, before: int | None = None, limit: int = 50) -> list[RunRow]:
+        rows = self.conn.execute(
+            "SELECT * FROM runs WHERE (?1 IS NULL OR job = ?1) AND (?2 IS NULL OR id < ?2) ORDER BY id DESC LIMIT ?3",
+            (job, before, limit))
+        return [RunRow(**dict(r)) for r in rows]
+
+    def run(self, run_id: int) -> RunRow | None:
+        row = self.conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return RunRow(**dict(row)) if row else None
+
+    def uploaded_at(self, source: str, relpath: str) -> str | None:
+        row = self.conn.execute("SELECT uploaded_at FROM files WHERE source = ? AND relpath = ?",
+                                (source, relpath)).fetchone()
+        return row["uploaded_at"] if row else None
+
+    def add_version(self, job: str, relpath: str, *, saved_at: str, replaced_at: str, size: int, kind: str,
+                    archive_path: str) -> None:
+        self._write("INSERT INTO versions (job, relpath, saved_at, replaced_at, size, kind, archive_path)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?)", (job, relpath, saved_at, replaced_at, size, kind, archive_path))
+
+    def _versions(self, where: str, values: tuple) -> list[Version]:
+        rows = self.conn.execute(f"SELECT * FROM versions WHERE {where} ORDER BY replaced_at DESC, id DESC", values)
+        return [Version(**dict(r)) for r in rows]
+
+    def versions(self, job: str, relpath: str) -> list[Version]:
+        return self._versions("job = ? AND relpath = ?", (job, relpath))
+
+    def versions_below(self, job: str, folder: str) -> list[Version]:
+        prefix = f"{folder}/" if folder else ""
+        return self._versions("job = ? AND substr(relpath, 1, ?) = ?", (job, len(prefix), prefix))
+
+    def version(self, version_id: int) -> Version | None:
+        return next(iter(self._versions("id = ?", (version_id,))), None)
+
+    def drop_versions(self, job: str, archive_folder: str) -> None:
+        prefix = archive_folder.rstrip("/") + "/"
+        self._write("DELETE FROM versions WHERE job = ? AND substr(archive_path, 1, ?) = ?",
+                    (job, len(prefix), prefix))
+
+    def plan_state(self, job: str) -> PlanState | None:
+        row = self.conn.execute("SELECT schedule, next_at, retries FROM plan_state WHERE job = ?", (job,)).fetchone()
+        return PlanState(**dict(row)) if row else None
+
+    def put_plan_state(self, job: str, state: PlanState) -> None:
+        self._write("INSERT OR REPLACE INTO plan_state (job, schedule, next_at, retries) VALUES (?, ?, ?, ?)",
+                    (job, state.schedule, state.next_at, state.retries))
+
+    def drop_job(self, job: str) -> None:
+        """Vergisst den Zeitplan. Läufe und Versionen bleiben auffindbar."""
+        self._write("DELETE FROM plan_state WHERE job = ?", (job,))
 
 
 class AlreadyRunning(RuntimeError):
