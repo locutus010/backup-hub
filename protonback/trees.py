@@ -67,7 +67,7 @@ class Tree(Generic[F]):
             self.files[key] = entry
 
 
-def _key(path: str) -> str:
+def nfc(path: str) -> str:
     return unicodedata.normalize("NFC", path)
 
 
@@ -87,21 +87,22 @@ def scan_local(root: Path) -> Tree[LocalFile]:
                 try:
                     path.encode()
                 except UnicodeEncodeError:
-                    tree.notes.append(f"Name ist kein gültiges UTF-8: {path.encode(errors='backslashreplace').decode()}")
+                    printable = path.encode(errors="backslashreplace").decode()
+                    tree.notes.append(f"Name ist kein gültiges UTF-8: {printable}")
                     continue
                 try:
                     st = entry.stat(follow_symlinks=False)
                 except FileNotFoundError:
                     continue  # zwischen Auflisten und stat gelöscht
                 if entry.name == WORK_DIR:
-                    tree.unclear.add(_key(path))
+                    tree.unclear.add(nfc(path))
                 elif stat.S_ISDIR(st.st_mode):
-                    tree.add(_key(path), path)
+                    tree.add(nfc(path), path)
                     pending.append(path)
                 elif stat.S_ISREG(st.st_mode):
-                    tree.add(_key(path), LocalFile(path, st.st_size, st.st_mtime_ns))
+                    tree.add(nfc(path), LocalFile(path, st.st_size, st.st_mtime_ns))
                 else:
-                    tree.unclear.add(_key(path))
+                    tree.unclear.add(nfc(path))
                     tree.notes.append(f"Symlink oder Sonderdatei: {path}")
     return tree
 
@@ -127,24 +128,24 @@ def _add_nodes(tree: Tree[RemoteFile], folder: str, nodes: list[dict]) -> list[s
     for node in nodes:
         name = node.get("name") or {}
         if not name.get("ok"):
-            tree.no_delete.add(_key(folder))
+            tree.no_delete.add(nfc(folder))
             tree.notes.append(f"Name nicht entschlüsselbar in der Cloud: {folder or '/'}")
             continue
         value = name["value"]
         if value in ("", ".", "..") or "/" in value or "\0" in value:
-            tree.no_delete.add(_key(folder))
+            tree.no_delete.add(nfc(folder))
             tree.notes.append(f"Cloud-Name auf dem NAS nicht möglich: {_join(folder, value)!r}")
             continue
         path = _join(folder, value)
         if value == WORK_DIR:
-            tree.unclear.add(_key(path))
+            tree.unclear.add(nfc(path))
         elif node.get("type") == "folder":
-            tree.add(_key(path), path)
+            tree.add(nfc(path), path)
             subfolders.append(path)
         elif entry := _remote_file(path, node):
-            tree.add(_key(path), entry)
+            tree.add(nfc(path), entry)
         else:
-            tree.unclear.add(_key(path))
+            tree.unclear.add(nfc(path))
             tree.notes.append(f"Kein gewöhnliches Dokument in der Cloud: {path}")
     return subfolders
 
