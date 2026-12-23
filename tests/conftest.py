@@ -44,7 +44,9 @@ class Remote:
                    folders=[p for p in self.folders if not inside(p)])
 
     def patch(self, **values) -> None:
-        self.path.write_text(json.dumps(json.loads(self.path.read_text()) | values))
+        draft = self.path.with_suffix(".draft")
+        draft.write_text(json.dumps(json.loads(self.path.read_text()) | values))
+        draft.replace(self.path)  # nie halb lesbar, die CLI läuft teils gleichzeitig
 
 
 @pytest.fixture(autouse=True)

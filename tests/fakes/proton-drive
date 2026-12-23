@@ -9,7 +9,8 @@
  "trashed": {},                               # Papierkorb: Pfad -> Versionen
  "broken": [], "no_sha1": [], "refuse": [],   # Pfade: list scheitert / keine Prüfsumme / trash lehnt ab
  "refuse_copy": [],                           # Pfade: copy lehnt ab
- "raw_nodes": {"/my-files": [{...}]}}         # zusätzliche Knoten in einer Liste
+ "raw_nodes": {"/my-files": [{...}]},         # zusätzliche Knoten in einer Liste
+ "approve": true, "login_url": "https://…"}   # Ausgang von auth login; ohne approve wartet es
 
 Bewusst streng wie das Original: Zielordner müssen existieren, ein Upload ohne
 Konfliktstrategie und ein Verschieben auf einen belegten Namen schlagen fehl.
@@ -23,6 +24,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,7 +36,28 @@ def die(msg):
     raise SystemExit(1)
 
 
+def write(state):
+    draft = STATE.with_suffix(f".{os.getpid()}")
+    draft.write_text(json.dumps(state))
+    draft.replace(STATE)
+
+
+def login():
+    url = json.loads(STATE.read_text()).get("login_url", "https://account.proton.me/desktop/login?app=drive#payload=x")
+    print(f"Sign in in your browser. Keep the terminal open.\nOpen following URL manually:\n{url}", flush=True)
+    while True:
+        state = json.loads(STATE.read_text())
+        if state.get("approve") is False:
+            die("Login denied")
+        if state.get("approve"):
+            write(state | {"logged_in": True})
+            return
+        time.sleep(0.02)
+
+
 def main():
+    if sys.argv[1:] == ["auth", "login"]:
+        return login()
     lock = open(STATE.with_suffix(".lock"), "w")  # Tests rufen auch gleichzeitig auf
     fcntl.flock(lock, fcntl.LOCK_EX)
     state = json.loads(STATE.read_text())
@@ -53,7 +76,7 @@ def main():
             pos.append(arg)
 
     def save():
-        STATE.write_text(json.dumps(state))
+        write(state)
 
     def need(path, *kinds):
         if not any(path in kind for kind in kinds):

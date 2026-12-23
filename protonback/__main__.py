@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -9,6 +10,7 @@ from protonback import config
 from protonback.db import AlreadyRunning, Database
 from protonback.proton import ProtonClient
 from protonback.runner import execute_job
+from protonback.web.auth import Auth
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,7 +22,10 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--job", metavar="NAME", help="nur diesen Job")
         command.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts ändern")
     sync.add_argument("--force", action="store_true", help="auch ungewöhnlich viele Löschungen ausführen")
+    sub.add_parser("password", help="Passwort der Weboberfläche festlegen oder ändern")
     args = parser.parse_args((sys.argv[1:] if argv is None else argv) or ["backup"])
+    if args.command == "password":
+        return set_password()
     try:
         cfg = config.load()
         config.validate(cfg)
@@ -34,6 +39,18 @@ def main(argv: list[str] | None = None) -> int:
 def _fail(message: str) -> int:
     print(message, file=sys.stderr)
     return 1
+
+
+def set_password() -> int:
+    password = getpass.getpass("Neues Passwort: ")
+    if getpass.getpass("Noch einmal: ") != password:
+        return _fail("Die Passwörter stimmen nicht überein.")
+    try:
+        Auth(config.config_dir() / "auth.json").change(password)
+    except ValueError as exc:
+        return _fail(str(exc))
+    print("Passwort geändert. Alle Browser müssen sich neu anmelden.")
+    return 0
 
 
 def run_jobs(jobs: Sequence[config.Job], nothing: str, cfg: config.Config, name: str | None, dry_run: bool,
