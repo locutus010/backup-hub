@@ -64,6 +64,11 @@ def remote_path(root: str, src: Source, relpath: str) -> str:
     return "/".join([root.rstrip("/"), src.remote_path.strip("/"), relpath])
 
 
+def index_key(cfg: Config, src: Source) -> str:
+    """Der Index gilt für ein Cloud-Ziel: Ein neuer Cloud-Pfad bekommt eine vollständige Sicherung."""
+    return remote_path(cfg.remote_root, src, "").rstrip("/")
+
+
 def run_backup(cfg: Config, db: Database, client: ProtonClient, log: logging.Logger,
                on_progress: Callable[[Progress], None] | None = None,
                now: datetime | None = None) -> RunResult:
@@ -78,7 +83,7 @@ def run_backup(cfg: Config, db: Database, client: ProtonClient, log: logging.Log
             local = scan_source(Path(src.local_path))
         except OSError as exc:
             return RunResult("failed", f"Quelle nicht lesbar: {exc}")
-        indexed = db.entries(src.name)
+        indexed = db.entries(index_key(cfg, src))
         if indexed and not local:
             return RunResult("failed", f"Quelle ist leer, Abbruch zur Sicherheit: {src.local_path}")
         scans[src.name] = local
@@ -106,11 +111,11 @@ def run_backup(cfg: Config, db: Database, client: ProtonClient, log: logging.Log
         try:
             if kind == "deleted":
                 _archive(client, target, remote_path(archive_root, src, rp).rsplit("/", 1)[0], log)
-                db.remove_file(src.name, rp)
+                db.remove_file(index_key(cfg, src), rp)
                 log.info("Archiviert: %s", target)
             else:
                 _upload(client, Path(src.local_path) / rp, target.rsplit("/", 1)[0], log)
-                db.upsert_file(src.name, rp, scans[src.name][rp])
+                db.upsert_file(index_key(cfg, src), rp, scans[src.name][rp])
                 log.info("Hochgeladen (%s): %s", kind, target)
             setattr(result, kind, getattr(result, kind) + 1)
         except ProtonError as exc:

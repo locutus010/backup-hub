@@ -38,12 +38,12 @@
 |---|---|---|
 | 1–5 | Gerüst, CLI-Befunde, `config.py`, `db.py`, `diff.py` | erledigt |
 | **Etappe 1** | **Automatisches Backup** | |
-| 6 | Fundament nachschärfen: sicherer Scan, Config-Prüfung | offen |
-| 7 | `proton.py`, `tests/conftest.py`, `tests/fakes/proton-drive` | offen |
-| 8 | `engine.py` | offen |
-| 9 | `runner.py`, `__main__.py` | offen |
-| 10 | `scheduler.py`, Befehl `timer` | offen |
-| 11 | `README.md`, Test am echten Konto — **danach entscheidet der Nutzer über Etappe 2** | offen |
+| 6 | Fundament nachschärfen: sicherer Scan, Config-Prüfung | erledigt |
+| 7 | `proton.py`, `tests/conftest.py`, `tests/fakes/proton-drive` | erledigt |
+| 8 | `engine.py` | erledigt |
+| 9 | `runner.py`, `__main__.py` | erledigt |
+| 10 | `scheduler.py`, Befehl `timer` | erledigt |
+| 11 | `README.md`, Test am echten Konto — **danach entscheidet der Nutzer über Etappe 2** | README fertig, Test offen |
 | **Etappe 2** | **Oberfläche** | |
 | 12 | `tui/app.py`, `tui/overview.py` | offen |
 | 13 | `tui/sources.py` | offen |
@@ -452,13 +452,15 @@ git commit -m "feat: Proton-CLI-Wrapper für Version 0.9.0 mit strenger Fake-CLI
 
 ### Task 8: Backup-Engine
 
+> Umgesetzt mit fünf zusätzlichen Tests (Ausfall von Netz oder NAS im Lauf, Dateinamen ohne UTF-8, geänderter Cloud-Pfad, umbenannte Quelle). Maßgeblich ist `tests/test_engine.py`.
+
 **Files:**
 - Create: `protonback/engine.py`
 - Test: `tests/test_engine.py`
 
 **Interfaces:**
 - Consumes: Tasks 6 und 7, `Database.entries/upsert_file/remove_file`, `compute_diff`.
-- Produces: `RETRIES = 3`, `RETRY_SLEEP = 2.0`; `@dataclass Progress(total: int, done: int, current: str)`; `@dataclass RunResult(status="ok", message="", new=0, changed=0, deleted=0, failed=0)`, Status `ok | ok_with_errors | failed`; `remote_path(root: str, src: Source, relpath: str) -> str`; `run_backup(cfg, db, client, log, on_progress=None, now: datetime | None = None) -> RunResult`; intern `_check_sources(cfg) -> str | None` (Fehlertext oder `None`; ein Test ersetzt sie).
+- Produces: `RETRIES = 3`, `RETRY_SLEEP = 2.0`; `@dataclass Progress(total: int, done: int, current: str)`; `@dataclass RunResult(status="ok", message="", new=0, changed=0, deleted=0, failed=0)`, Status `ok | ok_with_errors | failed`; `remote_path(root: str, src: Source, relpath: str) -> str`; `index_key(cfg: Config, src: Source) -> str` (Cloud-Ziel, Schlüssel im Index); `run_backup(cfg, db, client, log, on_progress=None, now: datetime | None = None) -> RunResult`; intern `_check_sources(cfg) -> str | None` (Fehlertext oder `None`; ein Test ersetzt sie).
 
 - [ ] **Step 1: Failing Tests schreiben**
 
@@ -512,7 +514,7 @@ def test_first_run_creates_folders_and_uploads(env):
     result = env.run()
     assert (result.status, result.new) == ("ok", 2)
     assert set(env.remote.files) == {f"{NAS}/a.txt", f"{NAS}/sub/b.txt"}
-    assert set(env.db.entries("docs")) == {"a.txt", "sub/b.txt"}
+    assert set(env.db.entries(NAS)) == {"a.txt", "sub/b.txt"}
 
 
 def test_second_run_does_nothing(env):
@@ -537,7 +539,7 @@ def test_deleted_file_moves_to_archive_with_all_versions(env):
     assert env.run().deleted == 1
     assert env.remote.files[f"{ARCHIV}/2026-12-23_03-00-00/docs/sub/b.txt"] == ["welt", "neu"]
     assert f"{NAS}/sub/b.txt" not in env.remote.files
-    assert "sub/b.txt" not in env.db.entries("docs")
+    assert "sub/b.txt" not in env.db.entries(NAS)
 
 
 def test_failed_archiving_keeps_file_and_index(env):
@@ -547,7 +549,7 @@ def test_failed_archiving_keeps_file_and_index(env):
     result = env.run()
     assert (result.status, result.failed, result.deleted) == ("ok_with_errors", 1, 0)
     assert f"{NAS}/a.txt" in env.remote.files
-    assert "a.txt" in env.db.entries("docs")
+    assert "a.txt" in env.db.entries(NAS)
     env.remote.patch(fail={})
     assert env.run().deleted == 1
 
@@ -557,7 +559,7 @@ def test_deleted_file_already_missing_in_cloud_is_deindexed(env):
     (env.src / "a.txt").unlink()
     env.remote.patch(files={f"{NAS}/sub/b.txt": ["welt"]})
     assert env.run().status == "ok"
-    assert "a.txt" not in env.db.entries("docs")
+    assert "a.txt" not in env.db.entries(NAS)
 
 
 def test_missing_mount_aborts_before_any_change(env):
@@ -591,7 +593,7 @@ def test_mount_lost_during_scan_aborts(env, monkeypatch):
     env.run()
     answers = iter([None, "Mount fehlt: /x"])
     monkeypatch.setattr(engine, "_check_sources", lambda cfg: next(answers))
-    monkeypatch.setattr(engine, "scan_source", lambda root: {"a.txt": env.db.entries("docs")["a.txt"]})
+    monkeypatch.setattr(engine, "scan_source", lambda root: {"a.txt": env.db.entries(NAS)["a.txt"]})
     assert env.run().status == "failed"
     assert len(env.remote.files) == 2
 
@@ -1220,7 +1222,7 @@ git commit -m "feat: Lauf-Tab mit Fortschritt und Live-Log"
 - Test: `tests/test_tui.py`
 
 **Interfaces:**
-- Consumes: `engine.remote_path`, `Database.entries`, `ProtonClient.list/download`.
+- Consumes: `engine.remote_path`, `engine.index_key(cfg, src)` als Schlüssel für `Database.entries`, `ProtonClient.list/download`.
 - Produces: `RestorePanel` mit `#restore-tree`, `#restore-selected`, `#restore-dest`, `#btn-restore`, `rebuild_tree()`.
 
 - [ ] **Step 1: Failing Test ergänzen**
@@ -1235,7 +1237,7 @@ async def test_restore_current_and_archived_file(source, remote, tmp_path):
     day = f"{ARCHIV}/2026-12-23_03-00-00"
     remote.patch(folders=["/my-files", "/my-files/backup", NAS, f"{NAS}/docs", ARCHIV, day],
                  files={f"{NAS}/docs/a.txt": ["hallo"], f"{day}/weg.txt": ["alt"]})
-    Database(config.state_dir() / "index.sqlite").upsert_file("docs", "a.txt", FileStat(5, 1))
+    Database(config.state_dir() / "index.sqlite").upsert_file(f"{NAS}/docs", "a.txt", FileStat(5, 1))
     dest = tmp_path / "restore"
     app = ProtonbackApp()
     async with app.run_test() as pilot:

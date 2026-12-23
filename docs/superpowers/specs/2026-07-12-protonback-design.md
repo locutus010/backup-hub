@@ -49,7 +49,7 @@ Gemeinsamer Zustand:
 | Ablage | Pfad | Inhalt |
 |---|---|---|
 | Config | `~/.config/protonback/config.toml` | Quellordner (Mount-Pfad → Proton-Zielpfad), Zeitplan, Archiv-Aufbewahrung (Tage) |
-| Index | `~/.local/state/protonback/index.sqlite` | Pro Datei: Pfad, Größe, mtime, Upload-Zeitpunkt. Tabelle `runs`: Start, Dauer, Statistik, Status. Parallele Läufe verhindert ein Datei-Lock (`run.lock`). |
+| Index | `~/.local/state/protonback/index.sqlite` | Pro Cloud-Ziel und Datei: Pfad, Größe, mtime, Upload-Zeitpunkt. Tabelle `runs`: Start, Dauer, Statistik, Status. Parallele Läufe verhindert ein Datei-Lock (`run.lock`). |
 | Logs | `~/.local/state/protonback/logs/run-<ts>.log` | Ein Log pro Lauf; TUI liest live mit |
 
 Die Proton Drive CLI (`proton-drive` 0.9.0) wird als Subprozess angesteuert; Syntax und

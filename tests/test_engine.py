@@ -46,13 +46,28 @@ def test_first_run_creates_folders_and_uploads(env):
     result = env.run()
     assert (result.status, result.new) == ("ok", 2)
     assert set(env.remote.files) == {f"{NAS}/a.txt", f"{NAS}/sub/b.txt"}
-    assert set(env.db.entries("docs")) == {"a.txt", "sub/b.txt"}
+    assert set(env.db.entries(NAS)) == {"a.txt", "sub/b.txt"}
 
 
 def test_second_run_does_nothing(env):
     env.run()
     result = env.run()
     assert (result.new, result.changed, result.deleted, result.failed) == (0, 0, 0, 0)
+
+
+def test_new_cloud_path_gets_a_complete_backup(env):
+    env.run()
+    env.cfg.remote_root = "/my-files/neu"
+    result = env.run()
+    assert (result.new, result.deleted) == (2, 0)
+    assert "/my-files/neu/docs/sub/b.txt" in env.remote.files
+    assert f"{NAS}/sub/b.txt" in env.remote.files
+
+
+def test_renamed_source_does_not_start_over(env):
+    env.run()
+    env.cfg.sources[0].name = "dokumente"
+    assert env.run().new == 0
 
 
 def test_changed_file_becomes_new_version_without_archive(env):
@@ -71,7 +86,7 @@ def test_deleted_file_moves_to_archive_with_all_versions(env):
     assert env.run().deleted == 1
     assert env.remote.files[f"{ARCHIV}/2026-12-23_03-00-00/docs/sub/b.txt"] == ["welt", "neu"]
     assert f"{NAS}/sub/b.txt" not in env.remote.files
-    assert "sub/b.txt" not in env.db.entries("docs")
+    assert "sub/b.txt" not in env.db.entries(NAS)
 
 
 def test_failed_archiving_keeps_file_and_index(env):
@@ -81,7 +96,7 @@ def test_failed_archiving_keeps_file_and_index(env):
     result = env.run()
     assert (result.status, result.failed, result.deleted) == ("ok_with_errors", 1, 0)
     assert f"{NAS}/a.txt" in env.remote.files
-    assert "a.txt" in env.db.entries("docs")
+    assert "a.txt" in env.db.entries(NAS)
     env.remote.patch(fail={})
     assert env.run().deleted == 1
 
@@ -91,7 +106,7 @@ def test_deleted_file_already_missing_in_cloud_is_deindexed(env):
     (env.src / "a.txt").unlink()
     env.remote.patch(files={f"{NAS}/sub/b.txt": ["welt"]})
     assert env.run().status == "ok"
-    assert "a.txt" not in env.db.entries("docs")
+    assert "a.txt" not in env.db.entries(NAS)
 
 
 def test_missing_mount_aborts_before_any_change(env):
@@ -125,7 +140,7 @@ def test_mount_lost_during_scan_aborts(env, monkeypatch):
     env.run()
     answers = iter([None, "Mount fehlt: /x"])
     monkeypatch.setattr(engine, "_check_sources", lambda cfg: next(answers))
-    monkeypatch.setattr(engine, "scan_source", lambda root: {"a.txt": env.db.entries("docs")["a.txt"]})
+    monkeypatch.setattr(engine, "scan_source", lambda root: {"a.txt": env.db.entries(NAS)["a.txt"]})
     assert env.run().status == "failed"
     assert len(env.remote.files) == 2
 

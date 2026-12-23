@@ -18,7 +18,8 @@ eingehängten Shares und lädt sie über die offizielle Proton-Drive-CLI hoch.
 - Linux mit systemd, NAS-Shares eingehängt (SMB oder NFS)
 - [Proton Drive CLI](https://proton.me/support/drive-cli) 0.9.0, angemeldet mit
   `proton-drive auth login`. Gesucht wird sie im `PATH` und unter `~/.local/bin`; ein anderer Ort
-  geht über die Umgebungsvariable `PROTON_DRIVE_CLI`.
+  geht über die Umgebungsvariable `PROTON_DRIVE_CLI` (der Timer sieht sie nur, wenn sie auch in der
+  systemd-Benutzerumgebung gesetzt ist).
 - [uv](https://docs.astral.sh/uv/)
 
 ## Installation
@@ -48,7 +49,8 @@ Ist nicht der Ordner selbst eingehängt, sondern ein Ordner darüber, trägst du
 `local_path` ein oder setzt `require_mount = false`. Dann schützt nur noch die Prüfung auf eine
 leere oder fehlende Quelle.
 
-`name` später nicht mehr ändern: Unter diesem Namen merkt sich protonback, was schon gesichert ist.
+Änderst du später `remote_root` oder `remote_path`, sichert der nächste Lauf alles vollständig an den
+neuen Ort. Der alte Stand bleibt unverändert in der Cloud liegen.
 
 ## Benutzen
 
