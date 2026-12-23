@@ -41,7 +41,7 @@ Ein Werkzeug, zwei Etappen:
 1. **Automatisches Backup ohne Oberfläche:** `protonback run` (headless Lauf, vom
    systemd-Timer aufgerufen) und `protonback timer` (richtet den Timer aus der Config
    ein). Einstellungen stehen in `config.toml`. Endet mit einem Test am echten Konto.
-2. **Oberfläche:** `protonback tui` (Textual, dann Standardbefehl ohne Argumente);
+2. **Oberfläche:** `protonback tui` (Textual; Standard ohne Argumente bleibt das Backup);
    nutzt für manuelle Läufe denselben Code wie `run`.
 
 Gemeinsamer Zustand:

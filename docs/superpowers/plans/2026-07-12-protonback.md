@@ -1057,12 +1057,11 @@ async def test_backup_key_runs_backup(source, remote):
         assert app.query_one("#runs-table", DataTable).row_count == 1
 
 
-def test_tui_is_default_command(monkeypatch):
+def test_tui_command(monkeypatch):
     started = []
     monkeypatch.setattr(ProtonbackApp, "run", lambda self: started.append(True))
-    assert cli.main([]) == 0
     assert cli.main(["tui"]) == 0
-    assert started == [True, True]
+    assert started == [True]
 ```
 
 - [ ] **Step 2: Tests laufen lassen**
@@ -1075,7 +1074,7 @@ Expected: FAIL — `ModuleNotFoundError: protonback.tui`
 - Übersicht: `Static#status-line` und `DataTable#runs-table` (Start, Status, Neu, Geändert, Gelöscht, Fehler, Hinweis). Statuszeilen: „● Angemeldet bei Proton Drive." oder „○ Nicht angemeldet — Taste L startet den Browser-Login." oder „✘ <Fehler>"; belegter Speicher von `remote_root` in GB, falls vorhanden; „Nächster Lauf: …" oder „kein Timer eingerichtet"; fehlende Mounts; „→ Noch keine Quellen — im Tab Quellen einrichten."
 - `b`: erst `config.validate`, dann `execute_run` im Worker mit `on_start=RunPanel.follow` und `on_progress=RunPanel.show_progress`. Danach Meldung und `action_refresh`; bei `AlreadyRunning` nur Warnung.
 - `l`: `<binary> auth login` im Worker, danach Meldung und `action_refresh`.
-- `__main__.py`: neuer Befehl `tui`, auch Standard ohne Argumente. Er startet auch ohne Quellen. Textual erst dort importieren, damit `run` schlank bleibt.
+- `__main__.py`: neuer Befehl `tui`; Standard ohne Argumente bleibt das Backup. Er startet auch ohne Quellen. Textual erst dort importieren, damit `run` schlank bleibt.
 
 - [ ] **Step 4: Tests laufen lassen**
 
@@ -1276,7 +1275,7 @@ Expected: alle PASS
 
 - [ ] **Step 5: README um die Oberfläche ergänzen und mit dem Nutzer ausprobieren**
 
-Mit der Test-Config aus Task 11 `uv run protonback` starten, eine aktuelle und eine archivierte Datei wiederherstellen.
+Mit der Test-Config aus Task 11 `uv run protonback tui` starten, eine aktuelle und eine archivierte Datei wiederherstellen.
 
 - [ ] **Step 6: Commit**
 
