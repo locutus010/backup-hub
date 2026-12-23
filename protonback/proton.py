@@ -153,7 +153,13 @@ class ProtonClient:
             if path in self._known_folders:
                 continue
             if not self.exists(path):
-                self._run("filesystem", "create-folder", "/" + "/".join(parts[:i - 1]), parts[i - 1])
+                try:
+                    self._run("filesystem", "create-folder", "/" + "/".join(parts[:i - 1]), parts[i - 1])
+                except AuthError:
+                    raise
+                except ProtonError:
+                    if not self.exists(path):
+                        raise  # sonst war ein gleichzeitiger Lauf schneller
             self._known_folders.add(path)
 
     def upload(self, local: Path, remote_dir: str) -> None:

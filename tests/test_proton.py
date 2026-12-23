@@ -223,3 +223,19 @@ def test_copy_many_missing_source_fails_only_that_one(remote):
     failed = ProtonClient().copy_many(copy_items("a", "fehlt"), "/my-files/ziel")
     assert failed == {"uid:/my-files/fehlt": "in der Cloud nicht gefunden"}
     assert "/my-files/ziel/a" in remote.files
+
+
+def test_folder_created_by_someone_else_meanwhile_is_fine(remote, monkeypatch):
+    """Backup und Sync legen beim ersten Mal womöglich gleichzeitig denselben Oberordner an."""
+    client = ProtonClient()
+    remote.folder("/my-files/a")
+    original, answers = client.exists, iter([False, True])  # erst fehlt der Ordner noch, dann war der andere schneller
+    monkeypatch.setattr(client, "exists", lambda path: next(answers) if path == "/my-files/a" else original(path))
+    client.ensure_folder("/my-files/a/b")
+    assert "/my-files/a/b" in remote.folders
+
+
+def test_folder_that_cannot_be_created_is_an_error(remote):
+    remote.patch(fail={"create-folder": 1})
+    with pytest.raises(ProtonError):
+        ProtonClient().ensure_folder("/my-files/a")
