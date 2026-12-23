@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS versions (
     replaced_at TEXT NOT NULL,
     size INTEGER NOT NULL,
     kind TEXT NOT NULL,
-    archive_path TEXT NOT NULL
+    archive_path TEXT NOT NULL,
+    sha1 TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS versions_by_path ON versions (job, relpath);
 CREATE TABLE IF NOT EXISTS plan_state (
@@ -109,6 +110,7 @@ class Version:
     size: int
     kind: str  # "changed" oder "deleted"
     archive_path: str
+    sha1: str = ""
 
 
 @dataclass(frozen=True)
@@ -238,9 +240,10 @@ class Database:
         return row["uploaded_at"] if row else None
 
     def add_version(self, job: str, relpath: str, *, saved_at: str, replaced_at: str, size: int, kind: str,
-                    archive_path: str) -> None:
-        self._write("INSERT INTO versions (job, relpath, saved_at, replaced_at, size, kind, archive_path)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?)", (job, relpath, saved_at, replaced_at, size, kind, archive_path))
+                    archive_path: str, sha1: str = "") -> None:
+        self._write("INSERT INTO versions (job, relpath, saved_at, replaced_at, size, kind, archive_path, sha1)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (job, relpath, saved_at, replaced_at, size, kind, archive_path, sha1))
 
     def _versions(self, where: str, values: tuple) -> list[Version]:
         rows = self.conn.execute(f"SELECT * FROM versions WHERE {where} ORDER BY replaced_at DESC, id DESC", values)

@@ -469,3 +469,12 @@ def test_web_creates_home_and_temporary_folder(nas, tmp_path, monkeypatch):
     monkeypatch.setattr(__main__, "create_server", lambda *args: (_ for _ in ()).throw(OSError("belegt")))
     assert __main__.main(["web"]) == 1
     assert (tmp_path / "neu/home").is_dir() and (tmp_path / "neu/tmp").is_dir()
+
+
+def test_broken_config_is_explained_everywhere(saved):
+    config.config_path().write_text("[general\nkaputt")
+    assert "ungültig" in saved("GET", "/api/status")[1]["config_error"]
+    for path in ("/api/settings", f"/api/jobs/{saved.job}/files"):
+        status, answer = saved("GET", path)
+        assert status == 400 and "Konfiguration ungültig" in answer["error"]
+    assert saved("GET", "/api/runs")[1]["runs"][0]["job_name"] == "Unbekannter Job"

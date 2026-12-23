@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from protonback import engine
+from protonback.browse import history
 from protonback.config import Config, Source
 from protonback.db import Database
 from protonback.engine import Cancelled, run_backup
@@ -140,12 +141,19 @@ def test_touched_file_is_not_uploaded(env, copies):
     assert env.run().failed == 0
 
 
-def test_failed_upload_records_no_version(env):
+def test_failed_upload_is_retried_without_a_second_copy(env, copies):
     env.run()
     env.change("a.txt", "neuer")
+    later = datetime.now() + timedelta(hours=1)
     env.remote.patch(fail={"upload": 99})
-    assert env.run().failed == 1
-    assert env.db.versions(env.job, "a.txt") == []
+    assert env.run(now=later).failed == 1
+    [version] = env.db.versions(env.job, "a.txt")
+    # Der alte Stand ist noch der aktuelle und erscheint in der Oberfläche nur einmal.
+    assert [i["kind"] for i in history(env.cfg, env.cfg.sources[0], env.db, ProtonClient(), "a.txt")] == ["current"]
+    env.remote.patch(fail={})
+    assert env.run(now=later + timedelta(minutes=10)).changed == 1
+    assert len(copies) == 1 and env.db.versions(env.job, "a.txt") == [version]
+    assert env.remote.files[version.archive_path] == ["hallo"]
 
 
 def test_unlistable_folder_prevents_upload(env):

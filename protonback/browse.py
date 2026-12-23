@@ -105,8 +105,9 @@ def list_folder(cfg: Config, job: Job, db: Database, client: ProtonClient, folde
 
 def history(cfg: Config, job: Job, db: Database, client: ProtonClient, relpath: str) -> list[dict]:
     safe_relpath(relpath)
+    old = db.versions(job.id, relpath)
     items = [{"id": v.id, "saved_at": v.saved_at or v.replaced_at, "size": v.size, "kind": v.kind}
-             for v in db.versions(job.id, relpath)]
+             for v in old]
     try:
         there = _find(client, f"{_cloud_root(cfg, job)}/{relpath}")
     except NotFoundError:
@@ -115,6 +116,8 @@ def history(cfg: Config, job: Job, db: Database, client: ProtonClient, relpath: 
         return items
     saved_at = (db.uploaded_at(_cloud_root(cfg, job), relpath)
                 or datetime.fromtimestamp(there.mtime).astimezone().isoformat())
+    if old and old[0].sha1 and old[0].sha1 == there.sha1:
+        items = items[1:]  # nach einem gescheiterten Upload liegt der aktuelle Stand schon im Archiv
     return [{"id": None, "saved_at": saved_at, "size": there.size, "kind": "current"}, *items]
 
 

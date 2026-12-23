@@ -115,7 +115,7 @@ class Service:
     def tick(self) -> None:
         now = self.clock()
         try:
-            cfg = _load()
+            cfg = load_config()
         except ValueError as exc:
             log.error("%s", exc)
             return
@@ -178,7 +178,7 @@ class Service:
 
     def _execute(self, order: _Order) -> None:
         try:
-            cfg = _load()
+            cfg = load_config()
             job = cfg.job(order.job)
         except KeyError:
             return  # inzwischen gelöscht
@@ -218,7 +218,7 @@ class Service:
         return next((o for o in orders if o.job == job_id), None)
 
     def _enqueue(self, order: _Order) -> None:
-        job = _load().job(order.job)
+        job = load_config().job(order.job)
         with self._cond:
             if self._order(job.id):
                 raise Busy(f"„{job.name}“ läuft oder wartet schon.")
@@ -258,7 +258,7 @@ class Service:
     def _save(self, job: Job, new: bool) -> Job:
         _check_folder(job)
         with self._cond:
-            cfg = _load()
+            cfg = load_config()
             if not new and kind(cfg.job(job.id)) != kind(job):
                 raise ValueError("Die Art eines Jobs lässt sich nicht ändern. Leg dafür einen neuen an.")
             jobs = cfg.sources if kind(job) == "backup" else cfg.sync
@@ -272,7 +272,7 @@ class Service:
 
     def delete_job(self, job_id: str) -> None:
         with self._cond:
-            cfg = _load()
+            cfg = load_config()
             job = cfg.job(job_id)
             if any(o and o.job == job_id for o in self._active.values()):
                 raise Busy(f"„{job.name}“ läuft gerade. Halte den Job erst an.")
@@ -285,13 +285,13 @@ class Service:
 
     def update_settings(self, remote_root: str, archive_root: str) -> None:
         with self._cond:
-            config.save(replace(_load(), remote_root=remote_root, archive_root=archive_root))
+            config.save(replace(load_config(), remote_root=remote_root, archive_root=archive_root))
 
     # --- Anzeigen
 
     def status(self) -> dict:
         try:
-            cfg = _load()
+            cfg = load_config()
         except ValueError as exc:
             return {"config_error": str(exc), "jobs": []}
         with self._cond, closing(open_db()) as db:
@@ -353,7 +353,7 @@ def _next(job: Job, now: datetime) -> str | None:
     return moment.isoformat(timespec="seconds") if moment else None
 
 
-def _load() -> Config:
+def load_config() -> Config:
     try:
         cfg = config.load()
         config.validate(cfg)

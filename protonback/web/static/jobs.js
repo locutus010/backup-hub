@@ -41,7 +41,7 @@ export function jobsView(main, { refresh }) {
 
   const title = h("h1", {});
   const subtitle = h("p", { class: "soft" });
-  const add = h("button", { type: "button", class: "main", onclick: () => edit("neu") }, "Job anlegen");
+  const add = h("button", { type: "button", class: "main", hidden: true, onclick: () => edit("neu") }, "Job anlegen");
   const alert = h("div");
   const formSlot = h("div");
   const list = h("ul", { class: "jobs" });
@@ -51,7 +51,15 @@ export function jobsView(main, { refresh }) {
   const redraw = () => { known = ""; if (status) update(status); };
 
   const edit = async (which) => {
-    settings ??= await api("GET", "/api/settings");
+    try {
+      settings ??= await api("GET", "/api/settings");
+    } catch (error) {
+      alert.replaceChildren(h("p", { class: "note error banner", role: "alert" }, error.message));
+      return;
+    }
+    editing = null;  // ein schon offenes Formular schließen
+    formSlot.replaceChildren();
+    redraw();
     editing = which;
     const job = status.jobs.find((j) => j.id === which) ?? null;
     const form = jobForm(job, settings, () => {
@@ -61,8 +69,7 @@ export function jobsView(main, { refresh }) {
       refresh();
       add.focus();
     });
-    formSlot.replaceChildren();
-    redraw();
+    add.hidden = which === "neu";
     if (job) list.querySelector(`[data-job="${CSS.escape(job.id)}"]`).replaceChildren(form);
     else formSlot.replaceChildren(form);
     form.querySelector("input").focus();

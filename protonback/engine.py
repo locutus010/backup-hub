@@ -173,15 +173,6 @@ class _Gone:
     size: int
 
 
-@dataclass
-class _Old:
-    """Alte Fassung, die schon im Archiv liegt, aber erst nach gelungenem Upload als Version gilt."""
-
-    saved_at: str
-    size: int
-    archive_path: str
-
-
 class _Stop(Exception):
     """Der ganze Lauf endet; Status und Meldung stehen im Ergebnis."""
 
@@ -193,7 +184,6 @@ class _Run:
         self.on_progress = on_progress
         self.result = RunResult()
         self.total = self.done = 0
-        self.old: dict[tuple[str, str], _Old] = {}
         self.present: dict[str, dict[str, dict]] = {}  # Cloud-Ordner -> Name -> Datei
         self.roots: dict[str, bool] = {}  # gibt es den Cloud-Ordner des Jobs schon?
 
@@ -243,10 +233,19 @@ class _Run:
     def _archive_path(self, src: Source, relpath: str) -> str:
         return f"{archive_dir(self.cfg.archive_root, src.remote_path, self.now)}/{relpath}"
 
-    def _add_version(self, src: Source, relpath: str, kind: str, old: _Old) -> None:
-        self.db.add_version(src.id, relpath, saved_at=old.saved_at, size=old.size, kind=kind,
+    def _add_version(self, src: Source, relpath: str, kind: str, size: int, sha1: str = "", modified: str = "") -> None:
+        saved_at = self.db.uploaded_at(index_key(self.cfg, src), relpath) or modified
+        self.db.add_version(src.id, relpath, saved_at=saved_at, size=size, kind=kind, sha1=sha1,
                             replaced_at=self.now.astimezone(timezone.utc).isoformat(timespec="seconds"),
-                            archive_path=old.archive_path)
+                            archive_path=self._archive_path(src, relpath))
+
+    def _already_kept(self, up: _Upload, revision: dict) -> bool:
+        """Liegt genau diese Fassung nach einem gescheiterten Upload schon im Archiv?"""
+        sha1 = (revision.get("claimedDigests") or {}).get("sha1")
+        newest = next(iter(self.db.versions(up.src.id, up.relpath)), None)
+        uploaded_at = self.db.uploaded_at(index_key(self.cfg, up.src), up.relpath)
+        # Eine ältere Kopie gleichen Inhalts zählt nicht, sie würde zu früh aufgeräumt.
+        return bool(sha1 and newest and uploaded_at and newest.sha1 == sha1 and newest.replaced_at >= uploaded_at)
 
     # --- Gelöschtes
 
@@ -258,8 +257,7 @@ class _Run:
         except ProtonError as exc:
             return self.fail(target, exc)
         if moved:
-            old = _Old(self.db.uploaded_at(key, gone.relpath) or "", gone.size, archived)
-            self._add_version(gone.src, gone.relpath, "deleted", old)
+            self._add_version(gone.src, gone.relpath, "deleted", gone.size)
         self.db.remove_file(key, gone.relpath)
         self.result.deleted += 1
         self.log.info("Archiviert: %s", target)
@@ -279,9 +277,6 @@ class _Run:
         return possible
 
     def _uploaded(self, up: _Upload) -> None:
-        old = self.old.pop((up.src.id, up.relpath), None)
-        if old:
-            self._add_version(up.src, up.relpath, "changed", old)
         self.db.upsert_file(index_key(self.cfg, up.src), up.relpath, up.stat)
         setattr(self.result, up.kind, getattr(self.result, up.kind) + 1)
         self.log.info("Hochgeladen (%s): %s", up.kind, self._target(up.src, up.relpath))
@@ -332,6 +327,9 @@ class _Run:
                 if node and _same_content(up, node):
                     self.db.upsert_file(index_key(self.cfg, up.src), up.relpath, up.stat)
                     self.log.info("Unverändert in der Cloud: %s", self._target(up.src, up.relpath))
+                elif node and self._already_kept(up, node.get("activeRevision") or {}):
+                    up.kind = "changed"
+                    ready.append(up)
                 elif node:
                     replaced[node["uid"]] = up
                 else:
@@ -354,9 +352,10 @@ class _Run:
                 self.fail(paths[uid], f"alte Fassung nicht gesichert: {failed[uid]}")
                 continue
             revision = present[up.local.name].get("activeRevision") or {}
-            saved_at = self.db.uploaded_at(index_key(self.cfg, up.src), up.relpath)
-            self.old[up.src.id, up.relpath] = _Old(saved_at or revision.get("claimedModificationTime") or "",
-                                                   int(revision.get("claimedSize") or 0), f"{archive}/{up.local.name}")
+            # Schon jetzt eintragen: Kommt der Upload an, aber keine Bestätigung, fehlte sie sonst in der Liste.
+            self._add_version(up.src, up.relpath, "changed", int(revision.get("claimedSize") or 0),
+                              (revision.get("claimedDigests") or {}).get("sha1") or "",
+                              revision.get("claimedModificationTime") or "")
             up.kind = "changed"
             ready.append(up)
         return ready
@@ -437,5 +436,9 @@ def _archive(client: ProtonClient, remote_file: str, target_dir: str, log: loggi
         client.ensure_folder(target_dir)
         client.move(remote_file, target_dir)
 
-    _retry(step, log, remote_file)
+    try:
+        _retry(step, log, remote_file)
+    except ProtonError:
+        if client.exists(remote_file) or not client.exists(f"{target_dir}/{remote_file.rsplit('/', 1)[1]}"):
+            raise  # sonst hat das Verschieben geklappt, nur die Bestätigung fehlte
     return True

@@ -14,7 +14,7 @@ from protonback.config import Job, Source, SyncPair
 from protonback.diff import WORK_DIR
 from protonback.login import Connection, Login
 from protonback.proton import ProtonClient
-from protonback.service import Service, deletions, open_db, run_summary
+from protonback.service import Service, deletions, load_config, open_db, run_summary
 from protonback.web.auth import SESSION_SECONDS, Auth
 
 LOG_CHUNK = 256 * 1024
@@ -168,7 +168,7 @@ def add_job(r: Request):
 
 @route("PUT", "/api/jobs/<id>")
 def change_job(r: Request):
-    return _shown(r, r.app.service.update_job(_job(r, config.load().job(r.params["id"]))))
+    return _shown(r, r.app.service.update_job(_job(r, load_config().job(r.params["id"]))))
 
 
 @route("DELETE", "/api/jobs/<id>")
@@ -208,10 +208,13 @@ def _number(text: str | None, name: str) -> int | None:
 
 @route("GET", "/api/runs")
 def runs(r: Request):
-    names = {job.id: job.name for job in config.load().jobs}
+    try:
+        names, unknown = {job.id: job.name for job in load_config().jobs}, "Gelöschter Job"
+    except ValueError:
+        names, unknown = {}, "Unbekannter Job"  # der Verlauf bleibt lesbar, auch wenn die Config es nicht ist
     with closing(open_db()) as db:
         found = db.runs(job=r.query.get("job"), before=_number(r.query.get("before"), "before"), limit=PAGE)
-    return {"runs": [run_summary(run) | {"job_name": names.get(run.job, "Gelöschter Job")} for run in found]}
+    return {"runs": [run_summary(run) | {"job_name": names.get(run.job, unknown)} for run in found]}
 
 
 def _run(r: Request):
@@ -249,13 +252,13 @@ def downloads_folder() -> Path:
 
 
 def _files(r: Request, action: Callable, *args):
-    cfg = config.load()
+    cfg = load_config()
     with closing(open_db()) as db:
         return action(cfg, cfg.job(r.params["id"]), db, ProtonClient(), *args)
 
 
 def _sync_job(r: Request) -> SyncPair:
-    job = config.load().job(r.params["id"])
+    job = load_config().job(r.params["id"])
     if not isinstance(job, SyncPair):
         raise ApiError(400, "Einen NAS-Papierkorb gibt es nur beim Sync.")
     return job
@@ -348,7 +351,7 @@ def cloud_folders(r: Request):
 
 @route("GET", "/api/settings")
 def settings(r: Request):
-    cfg = config.load()
+    cfg = load_config()
     return {"remote_root": cfg.remote_root, "archive_root": cfg.archive_root,
             "nas_root": os.environ["PROTONBACK_NAS_ROOT"]}
 
