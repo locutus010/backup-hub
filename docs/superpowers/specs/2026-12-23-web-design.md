@@ -83,8 +83,13 @@ steht in einem Satz, ob alles in Ordnung ist. Hell und dunkel, auch am Handy bed
 **Versionen beim Backup.** Bevor eine Gruppe geänderter Dateien hochgeladen wird, kopiert protonback deren alten Stand nach
 `<archiv>/<zeitpunkt>/<job>/<pfad>`, also dorthin, wo gelöschte Dateien schon heute landen. Scheitert die Kopie, wird die
 Datei in diesem Lauf nicht hochgeladen und als Fehler gemeldet, denn sonst ginge die alte Fassung verloren. Fehlt die Datei
-in der Cloud, gibt es nichts zu kopieren. Aufgeräumt wird nach Aufbewahrungsdauer des Jobs (Standard 90 Tage) in den
-Proton-Papierkorb, wie bisher. Eine Tabelle `versions` merkt sich Job, Pfad, Zeitpunkt, Größe, Art (geändert, gelöscht) und
+in der Cloud, gibt es nichts zu kopieren.
+
+Vor jeder Gruppe wird der Zielordner einmal aufgelistet. Ist der Inhalt laut Prüfsumme schon gleich, wird weder kopiert noch
+hochgeladen, nur der Index nachgetragen. Sonst würde ein verlorener Index jede Datei doppelt ablegen.
+
+Aufgeräumt wird je Job nach seiner Aufbewahrungsdauer (Standard 90 Tage, 0 = unbegrenzt): `<archiv>/<zeitpunkt>/<job>` wandert
+in den Proton-Papierkorb, der Zeitpunkt-Ordner erst, wenn kein anderer Job mehr darin liegt. Eine Tabelle `versions` merkt sich Job, Pfad, Zeitpunkt, Größe, Art (geändert, gelöscht) und
 Archivpfad. Versionen gibt es ab Einführung, nicht rückwirkend.
 
 **Zeitplan.** Ein Hintergrundfaden prüft jede halbe Minute, welcher Job fällig ist. Ein verpasster Termin wird nach dem Start
@@ -94,8 +99,8 @@ des Containers (`TZ`). Beim Stoppen des Containers endet ein Lauf sauber nach de
 der nächste fort.
 
 **Läufe je Job.** Bisher gilt ein Lauf für alle Quellen gemeinsam, künftig für genau einen Job. `protonback backup` und `sync`
-gibt es weiter, mit `--job NAME` für einen einzelnen. Alte Konfigurationen werden gelesen: Der gemeinsame Zeitplan ist
-unbekanntes Format und wird zu „nur von Hand", damit nichts ungefragt startet.
+gibt es weiter, mit `--job NAME` für einen einzelnen. Konfigurationen im alten Format werden gelesen; ihre Jobs stehen dann auf
+„nur von Hand", damit nichts ungefragt startet. Der Name eines Jobs lässt sich später ändern, sein Ordnername im Archiv bleibt.
 
 **NAS-Ordner im Container.** Alles liegt unter `/nas` (`PROTONBACK_NAS_ROOT`). Jobs dürfen nur Ordner darunter verwenden. Die
 Mount-Prüfung verlangt, dass der Ordner selbst oder ein Ordner darüber bis einschließlich `/nas` wirklich eingebunden ist.
