@@ -112,7 +112,7 @@ def run_sync(cfg: Config, db: Database, client: ProtonClient, log: logging.Logge
             run.result.planned = run.result.planned or [item for p in blocked for item in p.listed(DELETIONS)]
             what = ", ".join(f"{p.pair.name}: {len(p.listed(DELETIONS))} von {len(p.base)}" for p in blocked)
             raise _Stop(f"Notbremse, zu viele Löschungen ({what}). "
-                        "Liste im Log prüfen, dann mit --force bestätigen.")
+                        "Prüfe die Liste und gib sie frei, im Terminal mit --force.")
         if dry_run:
             run.result.message = f"Probelauf: {len(run.result.planned)} Aktion(en), nichts geändert."
             return run.result

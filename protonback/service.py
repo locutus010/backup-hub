@@ -1,0 +1,369 @@
+"""Plant Jobs und führt sie im Hintergrund aus: Backups nacheinander, Syncs nacheinander, beides nebeneinander."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+from contextlib import closing
+from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timedelta
+from typing import Callable
+
+from protonback import config, schedule
+from protonback.config import Config, Job, kind
+from protonback.db import AlreadyRunning, Database, PlanState, RunLock, RunRow
+from protonback.engine import Cancelled, Progress
+from protonback.proton import ProtonClient
+from protonback.runner import LOCKS, execute_job
+
+RETRIES = 3
+RETRY_AFTER = timedelta(minutes=10)
+LOCKED_WAIT = timedelta(seconds=60)
+SHOWN = 500  # so viele Aktionen eines Probelaufs werden angezeigt
+
+log = logging.getLogger("protonback.service")
+
+
+class Busy(Exception):
+    """Der Job läuft oder wartet schon."""
+
+
+@dataclass
+class _Order:
+    job: str
+    check: bool = False
+    planned: bool = False  # vom Zeitplan ausgelöst, nur dann folgen weitere Versuche
+    approved: set[tuple[str, str]] | None = None
+    not_before: datetime | None = None
+    cancel: threading.Event = field(default_factory=threading.Event)
+    progress: Progress | None = None
+    resume: bool = False  # nur der Dienst endet: beim nächsten Start weitermachen
+
+
+def open_db() -> Database:
+    return Database(config.state_dir() / "index.sqlite")
+
+
+class Service:
+    def __init__(self, *, clock: Callable[[], datetime] = datetime.now, tick_seconds: float = 30):
+        self.clock, self.tick_seconds = clock, tick_seconds
+        self._cond = threading.Condition(threading.RLock())
+        self._waiting: dict[str, list[_Order]] = {"backup": [], "sync": []}
+        self._active: dict[str, _Order | None] = {"backup": None, "sync": None}
+        self._checks: dict[str, dict] = {}
+        self._errors: dict[str, str] = {}
+        self._stopping = threading.Event()
+        self._threads: list[threading.Thread] = []
+
+    # --- Leben des Dienstes
+
+    def start(self) -> None:
+        self.close_stale_runs()
+        self.tick()
+        self._threads = [threading.Thread(target=self._work, args=(mode,), name=mode, daemon=True)
+                         for mode in self._waiting]
+        self._threads.append(threading.Thread(target=self._plan, name="planer", daemon=True))
+        for thread in self._threads:
+            thread.start()
+
+    def stop(self, timeout: float = 110) -> None:
+        """Hält laufende Jobs nach dem aktuellen Schritt an und wartet darauf."""
+        self._stopping.set()
+        with self._cond:
+            for order in self._active.values():
+                if order:
+                    order.resume = not order.check and not order.cancel.is_set()
+                    order.cancel.set()
+            for orders in self._waiting.values():
+                for order in orders:
+                    if not order.check:
+                        self._resume_later(order.job)
+                orders.clear()
+            self._cond.notify_all()
+        end = datetime.now() + timedelta(seconds=timeout)
+        for thread in self._threads:
+            thread.join(max(0.0, (end - datetime.now()).total_seconds()))
+
+    def _resume_later(self, job_id: str) -> None:
+        with closing(open_db()) as db:
+            state = db.plan_state(job_id)
+            if state:
+                db.put_plan_state(job_id, replace(state, next_at=self.clock().isoformat(timespec="seconds")))
+
+    def close_stale_runs(self) -> None:
+        """Läufe, die mit dem letzten Dienst untergingen, gelten nicht länger als laufend."""
+        for mode, name in LOCKS.items():
+            try:
+                with RunLock(config.state_dir() / name), closing(open_db()) as db:
+                    stale = [r.job for r in db.runs(limit=20) if r.status == "running" and r.mode == mode]
+                    db.abort_stale_runs(mode)
+                    for job_id in stale:
+                        self._resume_later(job_id)
+            except AlreadyRunning:
+                pass  # ein Aufruf im Terminal läuft gerade
+
+    # --- Zeitplan
+
+    def _plan(self) -> None:
+        while not self._stopping.wait(self.tick_seconds):
+            try:
+                self.tick()
+            except Exception:
+                log.exception("Planer: unerwarteter Fehler")
+
+    def tick(self) -> None:
+        now = self.clock()
+        try:
+            cfg = _load()
+        except ValueError as exc:
+            log.error("%s", exc)
+            return
+        with self._cond, closing(open_db()) as db:
+            for job in cfg.jobs:
+                self._plan_job(db, job, now)
+            self._cond.notify_all()
+
+    def _plan_job(self, db: Database, job: Job, now: datetime) -> None:
+        state = db.plan_state(job.id)
+        if state is None or state.schedule != job.schedule:
+            return db.put_plan_state(job.id, PlanState(job.schedule, _next(job, now), 0))
+        if state.next_at and now >= datetime.fromisoformat(state.next_at):
+            db.put_plan_state(job.id, replace(state, next_at=_next(job, now)))
+            if not job.paused and not self._order(job.id):
+                self._waiting[kind(job)].append(_Order(job.id, planned=True))
+
+    def _after_run(self, job: Job, order: _Order, status: str) -> None:
+        """Ein Backup, das nach Plan lief und scheiterte, bekommt bald weitere Versuche."""
+        with self._cond, closing(open_db()) as db:
+            state = db.plan_state(job.id)
+            if state is None or state.schedule != job.schedule:
+                return
+            now, regular, retries = self.clock(), _next(job, self.clock()), 0
+            next_at = regular
+            if order.planned and status == "failed" and kind(job) == "backup" and state.retries < RETRIES:
+                retries, soon = state.retries + 1, (now + RETRY_AFTER).isoformat(timespec="seconds")
+                next_at = min(regular, soon) if regular else soon
+            db.put_plan_state(job.id, PlanState(job.schedule, next_at, retries))
+
+    # --- Ausführen
+
+    def _work(self, mode: str) -> None:
+        while True:
+            with self._cond:
+                order = self._take(mode)
+                while order is None:
+                    if self._stopping.is_set():
+                        return
+                    self._cond.wait()
+                    order = self._take(mode)
+                self._active[mode] = order
+            try:
+                self._execute(order)
+            except Exception as exc:
+                log.exception("Unerwarteter Fehler im Job %s", order.job)
+                self._errors[order.job] = f"Unerwarteter Fehler: {exc}"
+            finally:
+                with self._cond:
+                    self._active[mode] = None
+
+    def _take(self, mode: str) -> _Order | None:
+        orders, now = self._waiting[mode], self.clock()
+        for i, order in enumerate(orders):
+            if self._stopping.is_set():
+                return None
+            if order.not_before is None or order.not_before <= now:
+                return orders.pop(i)
+        return None
+
+    def _execute(self, order: _Order) -> None:
+        try:
+            cfg = _load()
+            job = cfg.job(order.job)
+        except KeyError:
+            return  # inzwischen gelöscht
+
+        def progress(p: Progress) -> None:
+            order.progress = p
+            if order.cancel.is_set() and (p.done < p.total or not p.total):
+                raise Cancelled
+
+        def started(run_id: int) -> None:
+            self._checks.pop(job.id, None)
+            self._errors.pop(job.id, None)
+
+        with closing(open_db()) as db:
+            try:
+                result = execute_job(cfg, job, db, _Client(order.cancel), dry_run=order.check,
+                                     approved=order.approved, on_start=started, on_progress=progress)
+            except Cancelled:
+                return
+            except AlreadyRunning:
+                if not order.cancel.is_set():
+                    with self._cond:
+                        again = replace(order, not_before=self.clock() + LOCKED_WAIT, progress=None)
+                        self._waiting[kind(job)].insert(0, again)
+                return
+        if order.check:
+            self._checks[job.id] = {"at": self.clock().isoformat(timespec="seconds"), "status": result.status,
+                                    "message": result.message, "planned": result.planned[:SHOWN],
+                                    "total": len(result.planned)}
+        elif order.resume and result.status == "stopped":
+            self._resume_later(job.id)
+        else:
+            self._after_run(job, order, result.status)
+
+    def _order(self, job_id: str) -> _Order | None:
+        orders = [o for o in self._active.values() if o] + [o for queue in self._waiting.values() for o in queue]
+        return next((o for o in orders if o.job == job_id), None)
+
+    def _enqueue(self, order: _Order) -> None:
+        job = _load().job(order.job)
+        with self._cond:
+            if self._order(job.id):
+                raise Busy(f"„{job.name}“ läuft oder wartet schon.")
+            self._waiting[kind(job)].append(order)
+            self._cond.notify_all()
+
+    # --- Bedienen
+
+    def run_job(self, job_id: str, *, approved_run: int | None = None) -> None:
+        self._enqueue(_Order(job_id, approved=self._approval(job_id, approved_run) if approved_run else None))
+
+    def _approval(self, job_id: str, run_id: int) -> set[tuple[str, str]]:
+        with closing(open_db()) as db:
+            last = _last_finished(db, job_id)
+        deletions = _deletions(last)
+        if not last or last.id != run_id or not deletions:
+            raise ValueError("Diese Liste ist nicht mehr aktuell. Bitte prüfe sie noch einmal.")
+        return {(action, path) for action, path in deletions}
+
+    def check_job(self, job_id: str) -> None:
+        self._enqueue(_Order(job_id, check=True))
+
+    def cancel(self, job_id: str) -> None:
+        with self._cond:
+            for orders in self._waiting.values():
+                orders[:] = [o for o in orders if o.job != job_id]
+            order = self._order(job_id)
+            if order:
+                order.cancel.set()
+
+    def add_job(self, job: Job) -> Job:
+        return self._save(replace(job, id=config.new_id()), new=True)
+
+    def update_job(self, job: Job) -> Job:
+        return self._save(job, new=False)
+
+    def _save(self, job: Job, new: bool) -> Job:
+        _check_folder(job)
+        with self._cond:
+            cfg = _load()
+            if not new and kind(cfg.job(job.id)) != kind(job):
+                raise ValueError("Die Art eines Jobs lässt sich nicht ändern. Leg dafür einen neuen an.")
+            jobs = cfg.sources if kind(job) == "backup" else cfg.sync
+            if new:
+                jobs.append(job)
+            else:
+                jobs[[j.id for j in jobs].index(job.id)] = job
+            config.save(cfg)
+        self.tick()
+        return job
+
+    def delete_job(self, job_id: str) -> None:
+        with self._cond:
+            cfg = _load()
+            job = cfg.job(job_id)
+            if any(o and o.job == job_id for o in self._active.values()):
+                raise Busy(f"„{job.name}“ läuft gerade. Halte den Job erst an.")
+            self.cancel(job_id)
+            cfg.sources = [j for j in cfg.sources if j.id != job_id]
+            cfg.sync = [j for j in cfg.sync if j.id != job_id]
+            config.save(cfg)
+            with closing(open_db()) as db:
+                db.drop_job(job_id)
+
+    def update_settings(self, remote_root: str, archive_root: str) -> None:
+        with self._cond:
+            config.save(replace(_load(), remote_root=remote_root, archive_root=archive_root))
+
+    # --- Anzeigen
+
+    def status(self) -> dict:
+        try:
+            cfg = _load()
+        except ValueError as exc:
+            return {"config_error": str(exc), "jobs": []}
+        with self._cond, closing(open_db()) as db:
+            return {"config_error": None, "jobs": [self._job_status(db, job) for job in cfg.jobs]}
+
+    def _job_status(self, db: Database, job: Job) -> dict:
+        order, last, plan = self._order(job.id), _last_finished(db, job.id), db.plan_state(job.id)
+        state = "idle"
+        if order in self._active.values() and order:
+            state = "stopping" if order.cancel.is_set() else "checking" if order.check else "running"
+        elif order:
+            state = "queued"
+        problem = self._errors.get(job.id)
+        if not problem and last and last.status in ("failed", "ok_with_errors"):
+            problem = last.message
+        return asdict(job) | {
+            "kind": kind(job), "schedule_text": schedule.describe(schedule.parse(job.schedule)), "state": state,
+            "progress": asdict(order.progress) if order and order.progress else None,
+            "last_run": run_summary(last) if last else None,
+            "next_at": plan.next_at if plan and not job.paused else None,
+            "check": self._checks.get(job.id), "problem": problem,
+            "blocked_run": last.id if last and _deletions(last) else None,
+        }
+
+
+class _Client(ProtonClient):
+    """Lässt sich auch während langer Auflistungen anhalten. Alle anderen Schritte laufen zu Ende."""
+
+    def __init__(self, cancel: threading.Event):
+        super().__init__()
+        self._cancel = cancel
+
+    def nodes(self, remote_path: str) -> list[dict]:
+        if self._cancel.is_set():
+            raise Cancelled
+        return super().nodes(remote_path)
+
+
+def run_summary(run: RunRow) -> dict:
+    data = asdict(run)
+    del data["log_path"], data["details"]
+    return data | {"conflicts": _details(run).get("conflicts", 0), "deletions": len(_deletions(run))}
+
+
+def _details(run: RunRow | None) -> dict:
+    return json.loads(run.details) if run and run.details else {}
+
+
+def _deletions(run: RunRow | None) -> list[list[str]]:
+    return _details(run).get("deletions", [])
+
+
+def _last_finished(db: Database, job_id: str) -> RunRow | None:
+    return next((r for r in db.runs(job=job_id, limit=2) if r.status != "running"), None)
+
+
+def _next(job: Job, now: datetime) -> str | None:
+    moment = schedule.next_after(schedule.parse(job.schedule), now)
+    return moment.isoformat(timespec="seconds") if moment else None
+
+
+def _load() -> Config:
+    try:
+        cfg = config.load()
+        config.validate(cfg)
+    except (ValueError, TypeError, AttributeError, OSError) as exc:
+        raise ValueError(f"Konfiguration ungültig ({config.config_path()}): {exc}") from exc
+    return cfg
+
+
+def _check_folder(job: Job) -> None:
+    root = os.environ.get("PROTONBACK_NAS_ROOT", "").rstrip("/")
+    path = os.path.normpath(job.local_path)
+    if root and not path.startswith(root + "/"):
+        raise ValueError(f"Der NAS-Ordner muss unter {root} liegen.")

@@ -131,6 +131,9 @@ class Database:
             if column not in present:
                 self.conn.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}'")
 
+    def close(self) -> None:
+        self.conn.close()
+
     def _write(self, sql: str, values: tuple) -> sqlite3.Cursor:
         with self.conn:
             return self.conn.execute(sql, values)
