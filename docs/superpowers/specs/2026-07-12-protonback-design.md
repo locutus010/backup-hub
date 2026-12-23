@@ -101,6 +101,11 @@ Vier Ansichten (Tabs, Tastatur + Maus):
 - **Upload-Fehler** → 3 Wiederholungen, dann Datei als fehlgeschlagen
   markieren und weitermachen; Lauf endet als „OK mit Fehlern",
   fehlgeschlagene Dateien kommen beim nächsten Lauf erneut dran.
+- **Netz, Anmeldung oder NAS fallen während des Laufs aus** → nach jeder
+  fehlgeschlagenen Datei wird der Preflight wiederholt; schlägt er fehl, endet der Lauf
+  sofort, statt jede weitere Datei erfolglos zu versuchen.
+- **Dateiname ist kein gültiges UTF-8** → nur diese Datei wird übersprungen und zählt als
+  fehlgeschlagen; der Nutzer muss sie auf dem NAS umbenennen.
 - **Parallele Läufe** → Datei-Lock; der zweite Lauf meldet „bereits aktiv".
 
 ## Tests
