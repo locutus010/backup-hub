@@ -371,3 +371,83 @@ def test_service_stops_cleanly_on_sigterm(nas, remote, tmp_path):
     finally:
         process.kill()
         process.stderr.close()
+
+
+@pytest.fixture
+def saved(web, nas):
+    """Job mit einer alten Fassung von a.txt."""
+    web.job = web("POST", "/api/jobs", job(nas))[1]["id"]
+    for text in ("hallo", "neuer Text"):
+        (nas / "doku" / "a.txt").write_text(text)
+        assert web("POST", f"/api/jobs/{web.job}/run")[0] == 200
+        idle(web)
+    return web
+
+
+def test_files_and_history(saved):
+    status, answer = saved("GET", f"/api/jobs/{saved.job}/files?path=")
+    assert status == 200 and answer["path"] == ""
+    assert [(e["name"], e["versions"], e["deleted"]) for e in answer["entries"]] == [("a.txt", 1, False)]
+    versions = saved("GET", f"/api/jobs/{saved.job}/history?path=a.txt")[1]["versions"]
+    assert [v["size"] for v in versions] == [10, 5]
+    assert saved("GET", f"/api/jobs/{saved.job}/history?path=../a.txt")[0] == 400
+    assert saved("GET", f"/api/jobs/{saved.job}/files?path=nie")[0] == 404
+    assert saved("GET", "/api/jobs/gibtsnicht/files")[0] == 404
+
+
+def download(web, query):
+    return web.raw("GET", f"/api/jobs/{web.job}/download?{query}", headers={"Cookie": f"pb_session={web.cookie}"})
+
+
+def test_download_and_restore(saved, nas):
+    version = saved("GET", f"/api/jobs/{saved.job}/history?path=a.txt")[1]["versions"][1]["id"]
+    response, data = download(saved, f"path=a.txt&version={version}")
+    assert (response.status, data) == (200, b"hallo")
+    assert response.getheader("Content-Type") == "application/octet-stream"
+    assert response.getheader("Content-Disposition") == "attachment; filename*=UTF-8''a.txt"
+    assert response.getheader("Cache-Control") == "no-store"
+    assert download(saved, "path=a.txt")[1] == b"neuer Text"
+    assert download(saved, "path=a.txt&version=x")[0].status == 400
+    status, answer = saved("POST", f"/api/jobs/{saved.job}/restore", {"path": "a.txt", "version": version})
+    assert status == 200 and (nas / "doku" / answer["path"]).read_text() == "hallo"
+    assert saved("POST", f"/api/jobs/{saved.job}/restore", {"path": "a.txt", "version": "x"})[0] == 400
+
+
+def test_download_header_with_hostile_name(web, nas, remote):
+    web.job = web("POST", "/api/jobs", job(nas, kind="sync", remote_path="/my-files/Ab"))[1]["id"]
+    remote.put('/my-files/Ab/ü "x";\r\nSet-Cookie: a=b.html', "x")
+    response, _ = download(web, "path=%C3%BC%20%22x%22%3B%0D%0ASet-Cookie%3A%20a%3Db.html")
+    assert response.status == 200 and response.getheader("Set-Cookie") is None
+    assert response.getheader("Content-Disposition") == \
+        "attachment; filename*=UTF-8''%C3%BC%20%22x%22%3B%0D%0ASet-Cookie%3A%20a%3Db.html"
+    assert response.getheader("Content-Type") == "application/octet-stream"
+
+
+def test_download_without_space_is_refused(saved, monkeypatch):
+    monkeypatch.setattr("protonback.browse.RESERVE", 1 << 62)
+    response, data = download(saved, "path=a.txt")
+    assert response.status == 507 and "Platz" in json.loads(data)["error"]
+
+
+def test_temporary_downloads_are_removed(saved, nas):
+    folder = config.state_dir() / "downloads"
+    download(saved, "path=a.txt")
+    download(saved, "path=nie.txt")
+    wait(lambda: not list(folder.iterdir()))
+    (folder / "rest").mkdir()
+    (folder / "rest" / "x").write_text("vom letzten Absturz")
+    server.create_server("127.0.0.1", 0, saved.service, saved.auth, Login()).server_close()
+    assert not list(folder.iterdir())
+
+
+def test_trash_and_put_back(web, nas):
+    web.job = web("POST", "/api/jobs", job(nas, kind="sync", remote_path="/my-files/Ab"))[1]["id"]
+    place = nas / "doku/.protonback/papierkorb/2026-12-01_03-00-00"
+    place.mkdir(parents=True)
+    (place / "x.txt").write_text("x")
+    [item] = web("GET", f"/api/jobs/{web.job}/trash")[1]["files"]
+    assert item == {"stamp": "2026-12-01_03-00-00", "relpath": "x.txt", "size": 1}
+    body = {"stamp": item["stamp"], "path": "x.txt"}
+    assert web("POST", f"/api/jobs/{web.job}/put-back", body) == (200, {"path": "x.txt"})
+    assert (nas / "doku/x.txt").read_text() == "x"
+    assert web("POST", f"/api/jobs/{web.job}/put-back", body)[0] == 404

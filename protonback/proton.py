@@ -87,8 +87,8 @@ class ProtonClient:
     def _run(self, *args: str, timeout: int = QUERY_TIMEOUT) -> str:
         proc = self._exec(*args, timeout=timeout)
         for _ in range(BUSY_TRIES - 1):
-            # Parallele Aufrufe sperren kurz die Datenbank der CLI. Auflisten lässt sich gefahrlos wiederholen.
-            if proc.returncode == 0 or args[1] != "list" or "SQLITE_BUSY" not in proc.stderr:
+            # Parallele Aufrufe sperren kurz die Datenbank der CLI. Lesen lässt sich gefahrlos wiederholen.
+            if proc.returncode == 0 or args[1] not in ("list", "download") or "SQLITE_BUSY" not in proc.stderr:
                 break
             time.sleep(BUSY_SLEEP)
             proc = self._exec(*args, timeout=timeout)

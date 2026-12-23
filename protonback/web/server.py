@@ -4,11 +4,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shutil
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
-from urllib.parse import parse_qsl, unquote, urlsplit
+from pathlib import Path
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
+from protonback.browse import Missing, NoSpace
 from protonback.config import UnknownJob
 from protonback.login import Connection, Login
 from protonback.proton import AuthError, NotFoundError, ProtonError
@@ -52,6 +55,8 @@ def create_server(host: str, port: int, service: Service, auth: Auth, login: Log
     login.on_connected = connection.refresh
     app = App(service, auth, login, connection)
     static = _static()
+    shutil.rmtree(api.downloads_folder(), ignore_errors=True)  # Reste eines harten Abbruchs
+    api.downloads_folder().mkdir(parents=True)
     routes = [(r.method, _pattern(r.path), r) for r in api.ROUTES]
 
     class Handler(BaseHTTPRequestHandler):
@@ -81,6 +86,8 @@ def create_server(host: str, port: int, service: Service, auth: Auth, login: Log
                     kind, data = static[url.path]
                     return self._send(200, data, kind, {"Cache-Control": "no-cache"})
                 request, answer = self._call(method, unquote(url.path), url.query)
+                if isinstance(answer, api.Download):
+                    return self._file(answer.path)
                 extra = {} if request.new_token is None else {"Set-Cookie": api.cookie(request.new_token)}
                 self._json(200, answer, extra)
             except ApiError as exc:
@@ -93,10 +100,14 @@ def create_server(host: str, port: int, service: Service, auth: Auth, login: Log
                 self._error(409, str(exc))
             except AuthError:
                 self._error(409, "Proton ist nicht verbunden.")
+            except Missing as exc:
+                self._error(404, str(exc))
             except NotFoundError:
                 self._error(404, "In der Cloud nicht gefunden.")
             except ProtonError as exc:
                 self._error(502, f"Proton antwortet nicht wie erwartet: {exc}")
+            except NoSpace as exc:
+                self._error(507, str(exc))
             except ValueError as exc:
                 self._error(400, str(exc))
             except (BrokenPipeError, ConnectionResetError, TimeoutError):
@@ -152,11 +163,27 @@ def create_server(host: str, port: int, service: Service, auth: Auth, login: Log
             self.close_connection = True
             self._json(status, {"error": message}, {"Connection": "close"} | (headers or {}))
 
+        def _file(self, path: Path) -> None:
+            try:
+                with path.open("rb") as fh:
+                    # Immer als Download: Fremde Inhalte dürfen nie als Seite dieser Oberfläche gelten.
+                    self._head(200, path.stat().st_size, "application/octet-stream", {
+                        "Cache-Control": "no-store",
+                        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.name, safe='')}"})
+                    shutil.copyfileobj(fh, self.wfile)
+            except OSError:
+                self.close_connection = True  # der Kopf ist schon gesendet, der Browser meldet den Abbruch
+            finally:
+                shutil.rmtree(path.parent, ignore_errors=True)
+
         def _send(self, status: int, data: bytes, kind: str, headers: dict[str, str]) -> None:
+            self._head(status, len(data), kind, headers)
+            self.wfile.write(data)
+
+        def _head(self, status: int, length: int, kind: str, headers: dict[str, str]) -> None:
             self.send_response(status)
-            for name, value in ({"Content-Type": kind, "Content-Length": str(len(data))} | SECURITY | headers).items():
+            for name, value in ({"Content-Type": kind, "Content-Length": str(length)} | SECURITY | headers).items():
                 self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(data)
 
     return ThreadingHTTPServer((host, port), Handler)

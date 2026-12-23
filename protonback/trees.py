@@ -142,7 +142,7 @@ def _add_nodes(tree: Tree[RemoteFile], folder: str, nodes: list[dict]) -> list[s
         elif node.get("type") == "folder":
             tree.add(nfc(path), path)
             subfolders.append(path)
-        elif entry := _remote_file(path, node):
+        elif entry := remote_file(path, node):
             tree.add(nfc(path), entry)
         else:
             tree.unclear.add(nfc(path))
@@ -150,7 +150,7 @@ def _add_nodes(tree: Tree[RemoteFile], folder: str, nodes: list[dict]) -> list[s
     return subfolders
 
 
-def _remote_file(path: str, node: dict) -> RemoteFile | None:
+def remote_file(path: str, node: dict) -> RemoteFile | None:
     revision = node.get("activeRevision") or {}
     if node.get("type") != "file" or not revision.get("uid"):
         return None

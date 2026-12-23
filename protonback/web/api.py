@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from protonback import config
+from protonback import browse, config
 from protonback.config import Job, Source, SyncPair
 from protonback.diff import WORK_DIR
 from protonback.login import Connection, Login
@@ -17,6 +19,7 @@ from protonback.web.auth import SESSION_SECONDS, Auth
 
 LOG_CHUNK = 256 * 1024
 PAGE = 50
+TRASH_SHOWN = 2000
 
 
 class ApiError(Exception):
@@ -50,6 +53,13 @@ class Request:
         if type(value) is not kind:
             raise ApiError(400, f"Angabe fehlt oder ist ungültig: {name}")
         return value
+
+
+@dataclass
+class Download:
+    """Antwort als Datei. Ihr Ordner wird nach dem Senden gelöscht."""
+
+    path: Path
 
 
 @dataclass
@@ -230,6 +240,65 @@ def run_log(r: Request):
     if len(data) == LOG_CHUNK and b"\n" in data:
         data = data[:data.rindex(b"\n") + 1]
     return {"text": data.decode("utf-8", "replace"), "next": offset + len(data), "running": run.status == "running"}
+
+
+# --- Dateien und Versionen
+
+def downloads_folder() -> Path:
+    return config.state_dir() / "downloads"
+
+
+def _files(r: Request, action: Callable, *args):
+    cfg = config.load()
+    with closing(open_db()) as db:
+        return action(cfg, cfg.job(r.params["id"]), db, ProtonClient(), *args)
+
+
+def _sync_job(r: Request) -> SyncPair:
+    job = config.load().job(r.params["id"])
+    if not isinstance(job, SyncPair):
+        raise ApiError(400, "Einen NAS-Papierkorb gibt es nur beim Sync.")
+    return job
+
+
+@route("GET", "/api/jobs/<id>/files")
+def job_files(r: Request):
+    path = r.query.get("path", "")
+    return {"path": path, "entries": [asdict(e) for e in _files(r, browse.list_folder, path)]}
+
+
+@route("GET", "/api/jobs/<id>/history")
+def file_history(r: Request):
+    return {"versions": _files(r, browse.history, r.query.get("path", ""))}
+
+
+@route("GET", "/api/jobs/<id>/download")
+def download(r: Request):
+    version = _number(r.query.get("version"), "version")
+    downloads_folder().mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(dir=downloads_folder()))
+    try:
+        return Download(_files(r, browse.fetch, r.query.get("path", ""), version, folder))
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+@route("POST", "/api/jobs/<id>/restore")
+def restore(r: Request):
+    version = None if r.body.get("version") is None else r._typed("version", int)
+    return {"path": _files(r, browse.restore, r.text("path"), version)}
+
+
+@route("GET", "/api/jobs/<id>/trash")
+def trash(r: Request):
+    found = browse.nas_trash(_sync_job(r))
+    return {"files": found[:TRASH_SHOWN], "total": len(found)}
+
+
+@route("POST", "/api/jobs/<id>/put-back")
+def put_back(r: Request):
+    return {"path": browse.put_back(_sync_job(r), r.text("stamp"), r.text("path"))}
 
 
 # --- Ordnerauswahl
