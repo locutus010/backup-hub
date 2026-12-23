@@ -1,0 +1,4 @@
+*
+!pyproject.toml
+!protonback
+**/__pycache__

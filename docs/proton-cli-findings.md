@@ -52,6 +52,19 @@ NAS-Shares: Zusammenführen, Änderungen, Löschungen, Konflikte in beide Richtu
 
 ---
 
+### Für Container und Weboberfläche (2026-12-23)
+
+- **`auth login` ohne Desktop** gibt einen Link `https://account.proton.me/desktop/login?…` aus, der auf jedem Gerät
+  geöffnet werden kann, und wartet auf das Ergebnis.
+- **`PROTON_DRIVE_CREDENTIALS_STORE`** kennt `keychain`, `unsafe_file`, `pass`. Ohne Schlüsselbund geht nur `unsafe_file`.
+  Eine vollständige Anmeldung damit ist noch nicht getestet.
+- **Schreibgeschütztes System, fremder Benutzer (99:100), leeres `HOME`:** Die CLI legt ihre Ordner selbst an und gibt den Link aus.
+- **Alte Revisionen** kann die CLI weder auflisten noch laden. Deshalb legt protonback eigene Kopien an.
+- **`filesystem copy -j`** kopiert mehrere Dateien in der Cloud; Prüfsumme und Änderungszeit bleiben. Belegter Name:
+  `ok: false` im JSON bei Exit 0. Fehlende Quelle: Exit 1.
+- **Versionsliste mit Prüfsummen:** `https://proton.me/download/drive/cli/version.json`. Die SHA-512 im Dockerfile stimmt
+  mit ihr und der hier installierten Datei überein.
+
 ## Historisch: Stand 0.4.6 (2026-07-12)
 
 Überholt, wo es dem Abschnitt oben widerspricht (vor allem Konfliktstrategien und offene Punkte).

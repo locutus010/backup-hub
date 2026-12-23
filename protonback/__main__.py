@@ -60,7 +60,16 @@ def serve(host: str, port: int) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     log = logging.getLogger("protonback")
     folder = config.config_dir()
-    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        for needed in (str(folder), os.environ.get("HOME"), os.environ.get("TMPDIR")):
+            if needed:  # HOME und TMPDIR liegen im Container ebenfalls unter /config
+                os.makedirs(needed, exist_ok=True)
+        writable = os.access(folder, os.W_OK)
+    except OSError:
+        writable = False
+    if not writable:
+        return _fail(f"{folder} ist nicht beschreibbar. Gib den Ordner auf dem NAS an den Benutzer des "
+                     f"Containers: chown -R {os.getuid()}:{os.getgid()} ORDNER")
     try:
         folder.chmod(0o700)  # hier liegt im Container auch die Proton-Sitzung
     except OSError as exc:

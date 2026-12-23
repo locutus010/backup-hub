@@ -1,0 +1,21 @@
+services:
+  protonback:
+    build: .
+    image: protonback
+    container_name: protonback
+    restart: unless-stopped
+    stop_grace_period: 2m          # laufende Übertragung sauber beenden
+    user: "99:100"                 # nobody:users auf Unraid
+    ports: ["8765:8765"]
+    environment:
+      TZ: Europe/Berlin
+    volumes:
+      # Enthält die Proton-Anmeldung im Klartext: nicht als Netzwerkfreigabe anbieten.
+      - /mnt/user/appdata/protonback:/config
+      # Jede Freigabe einzeln unter /nas. Für ein Backup genügt Lesen (:ro), der Sync muss schreiben.
+      - /mnt/user/Fotos:/nas/Fotos:ro
+      - /mnt/user/Dokumente:/nas/Dokumente
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

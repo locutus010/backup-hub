@@ -451,3 +451,21 @@ def test_trash_and_put_back(web, nas):
     assert web("POST", f"/api/jobs/{web.job}/put-back", body) == (200, {"path": "x.txt"})
     assert (nas / "doku/x.txt").read_text() == "x"
     assert web("POST", f"/api/jobs/{web.job}/put-back", body)[0] == 404
+
+
+def test_web_explains_unwritable_config(nas, capsys, monkeypatch):
+    from protonback import __main__
+    monkeypatch.setattr("os.access", lambda path, mode: False)  # etwa von Docker als root angelegt
+    monkeypatch.setattr(__main__, "create_server", lambda *args: pytest.fail("darf nicht starten"))
+    assert __main__.main(["web"]) == 1
+    assert "chown" in capsys.readouterr().err
+
+
+def test_web_creates_home_and_temporary_folder(nas, tmp_path, monkeypatch):
+    """Im Container gibt es beide erst, wenn /config eingebunden ist."""
+    from protonback import __main__
+    monkeypatch.setenv("HOME", str(tmp_path / "neu/home"))
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "neu/tmp"))
+    monkeypatch.setattr(__main__, "create_server", lambda *args: (_ for _ in ()).throw(OSError("belegt")))
+    assert __main__.main(["web"]) == 1
+    assert (tmp_path / "neu/home").is_dir() and (tmp_path / "neu/tmp").is_dir()
