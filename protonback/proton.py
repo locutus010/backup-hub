@@ -10,6 +10,7 @@ from pathlib import Path
 
 QUERY_TIMEOUT = 300
 TRANSFER_TIMEOUT = 24 * 3600
+TRASH_BATCH = 50
 AUTH_HINTS = ("need to login", "not logged in", "unauthorized", "session expired")
 
 
@@ -107,10 +108,17 @@ class ProtonClient:
             return False
         return True
 
+    def nodes(self, remote_path: str) -> list[dict]:
+        """Inhalt eines Ordners im Originalformat der CLI."""
+        nodes = self._json("filesystem", "list", "-j", remote_path)
+        if not isinstance(nodes, list):
+            raise ProtonError(f"Unerwartete Antwort auf list: {str(nodes)[:200]}")
+        return nodes
+
     def list(self, remote_path: str) -> list[RemoteEntry]:
         base = remote_path.rstrip("/")
         result = []
-        for node in self._json("filesystem", "list", "-j", remote_path):
+        for node in self.nodes(remote_path):
             name = node.get("name", {})
             if not name.get("ok"):
                 continue
@@ -165,11 +173,43 @@ class ProtonClient:
         self._run("filesystem", "download", "-f", "rename", "-d", "merge",
                   remote_path, str(local_dir), timeout=TRANSFER_TIMEOUT)
 
+    def download_many(self, remote_paths: list[str], local_dir: Path) -> None:
+        """Lädt Dateien in einen leeren Ordner. Der Aufrufer prüft den Inhalt."""
+        self._run("filesystem", "download", "-j", "-f", "remove", "-d", "merge",
+                  *remote_paths, str(local_dir), timeout=TRANSFER_TIMEOUT)
+
     def move(self, remote_path: str, remote_dir: str) -> None:
         self._change("move", remote_path, remote_dir)
 
     def trash(self, remote_path: str) -> None:
         self._change("trash", remote_path)
+
+    def trash_many(self, items: dict[str, str]) -> dict[str, str]:
+        """{Kennung: Pfad} in den Papierkorb; liefert {Kennung: Grund} der gescheiterten."""
+        failed: dict[str, str] = {}
+        uids = [*items]
+        for start in range(0, len(uids), TRASH_BATCH):
+            batch = uids[start:start + TRASH_BATCH]
+            try:
+                failed |= self._trash_batch({uid: items[uid] for uid in batch})
+            except AuthError:
+                raise
+            except NotFoundError:
+                if len(batch) == 1:
+                    continue  # schon weg, Ziel erreicht
+                for uid in batch:  # nur einer fehlt, die anderen einzeln
+                    failed |= self.trash_many({uid: items[uid]})
+            except ProtonError as exc:
+                failed |= {uid: str(exc) for uid in batch}
+        return failed
+
+    def _trash_batch(self, items: dict[str, str]) -> dict[str, str]:
+        report = self._json("filesystem", "trash", "-j", *items.values())
+        if not isinstance(report, list):
+            raise ProtonError(f"Unerwartete Antwort auf trash: {report}")
+        done = {item.get("uid"): item for item in report}
+        return {uid: str(done.get(uid, {}).get("error", "keine Bestätigung von der CLI"))
+                for uid in items if done.get(uid, {}).get("ok") is not True}
 
     def folder_size(self, remote_path: str) -> int:
         return int(self._json("filesystem", "size", "-j", remote_path)["size"])

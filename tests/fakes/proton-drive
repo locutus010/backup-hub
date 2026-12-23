@@ -4,7 +4,11 @@
 {"logged_in": true,
  "fail": {"upload": 1},                       # die nächsten n Aufrufe schlagen fehl
  "folders": ["/my-files"],
- "files": {"/my-files/a.txt": ["alt", "neu"]}}  # Inhalt je Version, letzte = aktuell
+ "files": {"/my-files/a.txt": ["alt", "neu"]},  # Inhalt je Version, letzte = aktuell
+ "mtimes": {"/my-files/a.txt": 1767225600.0},
+ "trashed": {},                               # Papierkorb: Pfad -> Versionen
+ "broken": [], "no_sha1": [], "refuse": [],   # Pfade: list scheitert / keine Prüfsumme / trash lehnt ab
+ "raw_nodes": {"/my-files": [{...}]}}         # zusätzliche Knoten in einer Liste
 
 Bewusst streng wie das Original: Zielordner müssen existieren, ein Upload ohne
 Konfliktstrategie und ein Verschieben auf einen belegten Namen schlagen fehl.
@@ -12,10 +16,12 @@ Lokale Pfade mit [ * ? { sind Suchmuster, Cloud-Pfade nicht. move und trash meld
 Fehler einzelner Einträge nur im JSON, mit Exit 0.
 """
 import glob
+import hashlib
 import json
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 STATE = Path(os.environ["FAKE_REMOTE"])
@@ -52,9 +58,14 @@ def main():
     def node(path):
         name = {"ok": True, "value": path.rsplit("/", 1)[1]}
         if path in folders:
-            return {"uid": path, "name": name, "type": "folder", "folder": {}}
-        return {"uid": path, "name": name, "type": "file",
-                "activeRevision": {"claimedSize": len(files[path][-1].encode())}}
+            return {"uid": "uid:" + path, "name": name, "type": "folder", "folder": {}}
+        content = files[path][-1].encode()
+        moment = datetime.fromtimestamp(state.get("mtimes", {}).get(path, 1767225600.0), timezone.utc)
+        digests = {} if path in state.get("no_sha1", []) else {"sha1": hashlib.sha1(content).hexdigest()}
+        return {"uid": "uid:" + path, "name": name, "type": "file", "mediaType": "text/plain",
+                "activeRevision": {"uid": f"{path}#{len(files[path])}", "claimedSize": len(content),
+                                   "claimedDigests": digests,
+                                   "claimedModificationTime": moment.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"}}
 
     if not state.get("logged_in", True):
         die("You need to login first")
@@ -69,8 +80,10 @@ def main():
         base = pos[0].rstrip("/")
         if base:
             need(base, folders)
-        print(json.dumps([node(p) for p in sorted([*folders, *files])
-                          if p.rsplit("/", 1)[0] == base]))
+        if base in state.get("broken", []):
+            die("fetch failed (simulated)")
+        print(json.dumps([node(p) for p in sorted([*folders, *files]) if p.rsplit("/", 1)[0] == base]
+                         + state.get("raw_nodes", {}).get(base, [])))
     elif cmd == "info":
         need(pos[0], folders, files)
         print(json.dumps(node(pos[0])))
@@ -107,6 +120,7 @@ def main():
                 skipped += 1
             else:
                 versions.append(content)
+                state.setdefault("mtimes", {})[f"{parent}/{name}"] = os.stat(src).st_mtime
                 sent += 1
         save()
         print(json.dumps({"transferredItems": sent, "skippedItems": skipped,
@@ -118,6 +132,7 @@ def main():
         for src in sources:
             need(src, files)
             (Path(dest) / src.rsplit("/", 1)[1]).write_text(files[src][-1])
+        print(json.dumps({"transferredItems": len(sources), "skippedItems": 0, "failedItems": 0, "failures": []}))
     elif cmd == "move":
         *sources, parent = pos
         for src in sources:
@@ -135,12 +150,21 @@ def main():
         save()
         print(json.dumps(report) if opts.get("-j") else "")
     elif cmd == "trash":
-        need(pos[0], folders, files)
-        inside = lambda p: p == pos[0] or p.startswith(pos[0] + "/")
-        state["folders"] = [p for p in folders if not inside(p)]
-        state["files"] = {p: v for p, v in files.items() if not inside(p)}
+        for path in pos:
+            need(path, folders, files)
+        report = []
+        for path in pos:
+            if path in state.get("refuse", []):
+                report.append({"uid": "uid:" + path, "ok": False, "error": {"name": "Refused"}})
+                continue
+            inside = lambda p: p == path or p.startswith(path + "/")
+            state.setdefault("trashed", {}).update({p: v for p, v in state["files"].items() if inside(p)})
+            state["trashed"].setdefault(path, [])
+            state["folders"] = [p for p in state["folders"] if not inside(p)]
+            state["files"] = {p: v for p, v in state["files"].items() if not inside(p)}
+            report.append({"uid": "uid:" + path, "ok": True})
         save()
-        print(json.dumps([{"uid": pos[0], "ok": True}]) if opts.get("-j") else "")
+        print(json.dumps(report) if opts.get("-j") else "")
     else:
         die(f"Usage: unknown {cmd}")
 

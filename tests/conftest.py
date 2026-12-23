@@ -22,6 +22,27 @@ class Remote:
     def folders(self) -> list[str]:
         return json.loads(self.path.read_text())["folders"]
 
+    @property
+    def trashed(self) -> dict[str, list[str]]:
+        return json.loads(self.path.read_text()).get("trashed", {})
+
+    def folder(self, path: str) -> None:
+        parts = path.strip("/").split("/")
+        paths = ["/" + "/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+        self.patch(folders=[*self.folders, *(p for p in paths if p not in self.folders)])
+
+    def put(self, path: str, text: str, mtime: float = 1767225600.0) -> None:
+        """Neue Datei oder neue Version, als hätte sie ein anderes Gerät hochgeladen."""
+        self.folder(path.rsplit("/", 1)[0])
+        state = json.loads(self.path.read_text())
+        self.patch(files=state["files"] | {path: [*state["files"].get(path, []), text]},
+                   mtimes=state.get("mtimes", {}) | {path: mtime})
+
+    def drop(self, path: str) -> None:
+        inside = lambda p: p == path or p.startswith(path + "/")
+        self.patch(files={p: v for p, v in self.files.items() if not inside(p)},
+                   folders=[p for p in self.folders if not inside(p)])
+
     def patch(self, **values) -> None:
         self.path.write_text(json.dumps(json.loads(self.path.read_text()) | values))
 

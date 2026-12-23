@@ -118,6 +118,32 @@ def test_upload_many_distrusts_reports_that_do_not_add_up(monkeypatch, tmp_path,
         ProtonClient().upload_many([tmp_path / "a", tmp_path / "b"], "/my-files")
 
 
+def test_download_many(remote, tmp_path):
+    for name in ("a", "[b]", "c"):
+        remote.put(f"/my-files/{name}", name)
+    ProtonClient().download_many(["/my-files/a", "/my-files/[b]"], tmp_path)
+    assert (tmp_path / "a").read_text() == "a" and (tmp_path / "[b]").read_text() == "[b]"
+    with pytest.raises(NotFoundError):
+        ProtonClient().download_many(["/my-files/a", "/my-files/fehlt"], tmp_path)
+
+
+def test_trash_many_reports_each_item(remote, monkeypatch):
+    monkeypatch.setattr(proton, "TRASH_BATCH", 2)
+    for name in "abcde":
+        remote.put(f"/my-files/{name}", name)
+    remote.patch(refuse=["/my-files/b"])
+    items = {f"uid:/my-files/{n}": f"/my-files/{n}" for n in "abcd"} | {"uid:weg": "/my-files/weg"}
+    failed = ProtonClient().trash_many(items)
+    assert list(failed) == ["uid:/my-files/b"] and "Refused" in failed["uid:/my-files/b"]
+    assert set(remote.files) == {"/my-files/b", "/my-files/e"}
+
+
+def test_trash_many_needs_a_confirmation_for_every_item(monkeypatch):
+    client = ProtonClient()
+    monkeypatch.setattr(client, "_run", lambda *a, **k: '[{"uid": "1", "ok": true}, {"uid": "fremd", "ok": true}]')
+    assert list(client.trash_many({"1": "/my-files/a", "2": "/my-files/b"})) == ["2"]
+
+
 def test_missing_session(remote):
     remote.patch(logged_in=False)
     assert ProtonClient().check_session() is False
