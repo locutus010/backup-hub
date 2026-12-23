@@ -215,6 +215,86 @@ def test_unsupported_name_fails_without_retries(env, monkeypatch):
     assert (result.status, result.new, result.failed) == ("ok_with_errors", 2, 1)
 
 
+@pytest.fixture
+def groups(env, monkeypatch):
+    """Fünf Dateien in einem Ordner; sammelt, was je Gruppen-Aufruf hochgeladen wird."""
+    shutil.rmtree(env.src / "sub")
+    (env.src / "a.txt").unlink()
+    for name in "abcde":
+        (env.src / name).write_text(name * 10)
+    seen, original = [], ProtonClient.upload_many
+
+    def upload_many(self, paths, remote_dir):
+        seen.append("".join(p.name for p in paths))
+        return original(self, paths, remote_dir)
+
+    monkeypatch.setattr(ProtonClient, "upload_many", upload_many)
+    return seen
+
+
+def test_files_of_one_folder_go_up_together(env, groups):
+    assert env.run().new == 5
+    assert groups == ["abcde"]
+    assert set(env.db.entries(NAS)) == set("abcde")
+
+
+def test_folders_are_never_mixed(env):
+    (env.src / "sub" / "a.txt").write_text("gleicher Name, anderer Ordner")
+    env.run()
+    assert env.remote.files[f"{NAS}/a.txt"] == ["hallo"]
+    assert env.remote.files[f"{NAS}/sub/a.txt"] == ["gleicher Name, anderer Ordner"]
+
+
+def test_same_folder_in_two_sources_goes_to_both_targets(env):
+    env.cfg.sources.append(Source("kopie", str(env.src), "kopie", require_mount=False))
+    assert env.run().new == 4
+    assert {f"{NAS}/a.txt", "/my-files/backup/nas/kopie/a.txt"} <= set(env.remote.files)
+    assert len(env.remote.files) == 4
+
+
+@pytest.mark.parametrize("limit, value, expected", [("BATCH_FILES", 2, ["ab", "cd", "e"]),
+                                                    ("BATCH_BYTES", 25, ["ab", "cd", "e"]),
+                                                    ("BATCH_BYTES", 5, ["a", "b", "c", "d", "e"])])
+def test_group_limits(env, groups, monkeypatch, limit, value, expected):
+    monkeypatch.setattr(engine, limit, value)
+    assert env.run().new == 5
+    assert groups == expected
+
+
+def test_bad_file_does_not_spoil_its_group(env, groups):
+    env.remote.patch(folders=["/my-files", "/my-files/backup", "/my-files/backup/nas", NAS, f"{NAS}/c"])
+    result = env.run()
+    assert (result.status, result.new, result.failed) == ("ok_with_errors", 4, 1)
+    assert set(env.db.entries(NAS)) == set("abde")
+    assert groups[0] == "abcde" and set(groups[1:]) == {"c"}
+
+
+def test_failed_group_falls_back_to_single_files(env, groups):
+    env.remote.patch(fail={"upload": 1})
+    assert (env.run().status, len(env.remote.files)) == ("ok", 5)
+    assert groups == ["abcde", "a", "b", "c", "d", "e"]
+
+
+def test_unsupported_name_stays_out_of_the_group(env, groups):
+    (env.src / "{x,y}").write_text("x")
+    result = env.run()
+    assert (result.new, result.failed) == (5, 1)
+    assert groups == ["abcde"]
+
+
+def test_abort_keeps_finished_groups(env, groups, monkeypatch):
+    monkeypatch.setattr(engine, "BATCH_FILES", 2)
+
+    def stop(progress):
+        if progress.done == 2:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        env.run(on_progress=stop)
+    assert set(env.db.entries(NAS)) == {"a", "b"}
+    assert env.run().new == 3
+
+
 def test_filename_that_is_not_utf8_fails_alone(env):
     with open(os.fsencode(env.src) + b"/gr\xfc\xdfe.txt", "w") as fh:
         fh.write("x")

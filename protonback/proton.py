@@ -45,7 +45,7 @@ def default_binary() -> str:
     return found or str(Path.home() / ".local" / "bin" / "proton-drive")
 
 
-def _literal(local: Path) -> str:
+def literal_path(local: Path) -> str:
     """Die CLI deutet lokale Pfade mit [ * ? { als Suchmuster; hier trifft das Muster genau den Pfad."""
     text = str(local)
     if not re.search(r"[\[*?{]", text):
@@ -55,12 +55,13 @@ def _literal(local: Path) -> str:
     return re.sub(r"[\[*?{]", r"[\g<0>]", text)
 
 
-def _failures(stdout: str) -> str:
-    """Gründe aus dem JSON-Bericht eines Uploads; stderr nennt dort nur die Anzahl."""
-    try:
-        return "; ".join(str(f["error"]) for f in json.loads(stdout)["failures"])
-    except (ValueError, KeyError, TypeError):
-        return ""
+def _error(text: str) -> ProtonError:
+    low = text.lower()
+    if any(h in low for h in AUTH_HINTS):
+        return AuthError(text)
+    if "node not found" in low:
+        return NotFoundError(text)
+    return ProtonError(text)
 
 
 class ProtonClient:
@@ -68,22 +69,19 @@ class ProtonClient:
         self.binary = binary or default_binary()
         self._known_folders: set[str] = set()
 
-    def _run(self, *args: str, timeout: int = QUERY_TIMEOUT) -> str:
+    def _exec(self, *args: str, timeout: int) -> subprocess.CompletedProcess[str]:
         try:
-            proc = subprocess.run([self.binary, *args], capture_output=True, text=True,
+            return subprocess.run([self.binary, *args], capture_output=True, text=True,
                                   stdin=subprocess.DEVNULL, timeout=timeout)
         except OSError as exc:
             raise ProtonError(f"proton-drive nicht ausführbar ({self.binary}): {exc}")
         except subprocess.TimeoutExpired:
             raise ProtonError(f"Zeitüberschreitung bei: {' '.join(args[:2])}")
+
+    def _run(self, *args: str, timeout: int = QUERY_TIMEOUT) -> str:
+        proc = self._exec(*args, timeout=timeout)
         if proc.returncode != 0:
-            err = _failures(proc.stdout) or (proc.stderr or proc.stdout).strip()
-            low = err.lower()
-            if any(h in low for h in AUTH_HINTS):
-                raise AuthError(err)
-            if "node not found" in low:
-                raise NotFoundError(err)
-            raise ProtonError(err or f"proton-drive Exit-Code {proc.returncode}")
+            raise _error((proc.stderr or proc.stdout).strip() or f"proton-drive Exit-Code {proc.returncode}")
         return proc.stdout
 
     def _json(self, *args: str):
@@ -140,8 +138,28 @@ class ProtonClient:
             self._known_folders.add(path)
 
     def upload(self, local: Path, remote_dir: str) -> None:
-        self._run("filesystem", "upload", "-j", "-f", "create-new-revision", "-d", "merge",
-                  _literal(local), remote_dir, timeout=TRANSFER_TIMEOUT)
+        failed = self.upload_many([local], remote_dir)
+        if failed:
+            raise _error(failed[local.name])
+
+    def upload_many(self, paths: list[Path], remote_dir: str) -> dict[str, str]:
+        """Lädt Dateien eines Ordners gemeinsam hoch und liefert {Dateiname: Grund} der gescheiterten.
+
+        Geht die Rechnung im Bericht der CLI nicht auf, gilt nichts als gesichert (ProtonError).
+        """
+        proc = self._exec("filesystem", "upload", "-j", "-f", "create-new-revision", "-d", "merge",
+                          *map(literal_path, paths), remote_dir, timeout=TRANSFER_TIMEOUT)
+        text = (proc.stderr or proc.stdout).strip()
+        try:
+            report = json.loads(proc.stdout)
+            failed = {f["name"]: str(f["error"]) for f in report["failures"]}
+            handled = report["transferredItems"] + report["skippedItems"] + len(failed)
+        except (ValueError, KeyError, TypeError):
+            raise _error(text or f"proton-drive Exit-Code {proc.returncode}")
+        known = failed.keys() <= {p.name for p in paths}
+        if handled != len(paths) or not known or bool(failed) != bool(proc.returncode):
+            raise _error(f"Upload-Bericht unvollständig: {text}")
+        return failed
 
     def download(self, remote_path: str, local_dir: Path) -> None:
         self._run("filesystem", "download", "-f", "rename", "-d", "merge",

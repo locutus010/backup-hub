@@ -64,8 +64,9 @@ Gemeinsamer Zustand außerhalb des Codes:
 
 Backup-Strategie ist **Mirror + Versionen + Archiv**: Geändertes wird remote eine neue Version,
 Gelöschtes wandert nach `<archive_root>/JJJJ-MM-TT_HH-MM-SS/<quelle>/<relpfad>`. Wie lange alte
-Versionen bleiben, bestimmt das Proton-Konto (gratis höchstens 7 Tage). Der Index wird
-**nach jeder einzelnen Datei** aktualisiert — abgebrochene Läufe (Erstupload kann Tage dauern)
+Versionen bleiben, bestimmt das Proton-Konto (gratis höchstens 7 Tage). Uploads laufen in
+Gruppen (gleicher Ordner, höchstens 50 Dateien oder 256 MB); der Index wird **nach jeder Gruppe**
+aktualisiert, und nur mit Dateien, die der JSON-Bericht der CLI als erledigt ausweist — abgebrochene Läufe (Erstupload kann Tage dauern)
 setzen dadurch beim nächsten Mal einfach fort.
 
 ## Invarianten, die nicht gebrochen werden dürfen

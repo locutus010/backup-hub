@@ -95,17 +95,24 @@ def main():
         for src in sources:
             found = glob.glob(src) if re.search(r"[\[*?{]", src) else [src]
             paths += found or die(f"No paths matched: {src}")
+        sent, skipped, failures = 0, 0, []
         for src in paths:
-            if f"{parent}/{Path(src).name}" in folders:
-                error = "ValidationError: You can only upload a new version to a file"
-                print(json.dumps({"transferredItems": 0, "skippedItems": 0, "failedItems": 1,
-                                  "failures": [{"name": Path(src).name, "error": error}]}))
-                die("1 item(s) failed to upload")
+            name = Path(src).name
+            if f"{parent}/{name}" in folders:
+                failures.append({"name": name, "error": "ValidationError: You can only upload a new version to a file"})
+                continue
             content = Path(src).read_text()
-            versions = files.setdefault(f"{parent}/{Path(src).name}", [])
-            if not versions or versions[-1] != content:
+            versions = files.setdefault(f"{parent}/{name}", [])
+            if versions and versions[-1] == content:
+                skipped += 1
+            else:
                 versions.append(content)
+                sent += 1
         save()
+        print(json.dumps({"transferredItems": sent, "skippedItems": skipped,
+                          "failedItems": len(failures), "failures": failures}))
+        if failures:
+            die(f"{len(failures)} item(s) failed to upload")
     elif cmd == "download":
         *sources, dest = pos
         for src in sources:

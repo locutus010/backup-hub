@@ -452,7 +452,7 @@ git commit -m "feat: Proton-CLI-Wrapper für Version 0.9.0 mit strenger Fake-CLI
 
 ### Task 8: Backup-Engine
 
-> Umgesetzt mit fünf zusätzlichen Tests (Ausfall von Netz oder NAS im Lauf, Dateinamen ohne UTF-8, geänderter Cloud-Pfad, umbenannte Quelle). Maßgeblich ist `tests/test_engine.py`.
+> Umgesetzt mit fünf zusätzlichen Tests (Ausfall von Netz oder NAS im Lauf, Dateinamen ohne UTF-8, geänderter Cloud-Pfad, umbenannte Quelle). Nach dem Echttest kam der Upload in Gruppen dazu (`ProtonClient.upload_many`, `BATCH_FILES`, `BATCH_BYTES`). Maßgeblich ist `tests/test_engine.py`.
 
 **Files:**
 - Create: `protonback/engine.py`

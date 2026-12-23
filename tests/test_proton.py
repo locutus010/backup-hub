@@ -95,6 +95,29 @@ def test_upload_error_names_the_reason(remote, tmp_path):
         ProtonClient().upload(tmp_path / "x", "/my-files")
 
 
+def test_upload_many_reports_failures_by_name(remote, tmp_path):
+    remote.patch(folders=["/my-files", "/my-files/x"])
+    paths = [tmp_path / name for name in ("a", "x", "[b]")]
+    for path in paths:
+        path.write_text(path.name)
+    failed = ProtonClient().upload_many(paths, "/my-files")
+    assert list(failed) == ["x"] and "only upload a new version" in failed["x"]
+    assert remote.files == {"/my-files/a": ["a"], "/my-files/[b]": ["[b]"]}
+
+
+@pytest.mark.parametrize("code, report", [
+    (0, ""),
+    (0, '{"transferredItems": 1, "skippedItems": 0, "failedItems": 0, "failures": []}'),
+    (1, '{"transferredItems": 2, "skippedItems": 0, "failedItems": 0, "failures": []}'),
+    (1, '{"transferredItems": 1, "skippedItems": 0, "failedItems": 1, "failures": [{"name": "fremd", "error": "x"}]}'),
+])
+def test_upload_many_distrusts_reports_that_do_not_add_up(monkeypatch, tmp_path, code, report):
+    done = subprocess.CompletedProcess([], code, report, "")
+    monkeypatch.setattr(proton.subprocess, "run", lambda *a, **k: done)
+    with pytest.raises(ProtonError):
+        ProtonClient().upload_many([tmp_path / "a", tmp_path / "b"], "/my-files")
+
+
 def test_missing_session(remote):
     remote.patch(logged_in=False)
     assert ProtonClient().check_session() is False

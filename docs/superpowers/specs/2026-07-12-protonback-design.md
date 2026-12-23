@@ -68,8 +68,10 @@ JSON-Format stehen in `docs/proton-cli-findings.md`.
    verschoben. Klappt das nicht, bleibt die Datei an ihrem Platz und im Index und
    zählt als fehlgeschlagen. Nichts wird ersatzweise gelöscht.
 4. **Upload:** Fehlende Cloud-Ordner anlegen, neue Dateien hochladen, geänderte als
-   neue Version. Index **nach jeder Datei** aktualisieren → abgebrochene Läufe
-   setzen beim nächsten Mal einfach fort.
+   neue Version. Dateien desselben Ordners gehen in Gruppen hoch (höchstens 50 Dateien
+   oder 256 MB), weil das bei kleinen Dateien ein Vielfaches schneller ist. Was in einer
+   Gruppe scheitert, wird einzeln wiederholt. Der Index wird **nach jeder Gruppe**
+   aktualisiert → abgebrochene Läufe setzen beim nächsten Mal einfach fort.
 5. **Aufräumen & Abschluss:** Archiv-Ordner älter als N Tage in den Proton-Papierkorb
    (N = 0: nie); Lauf-Statistik in die DB; bei Fehlern `notify-send`.
 

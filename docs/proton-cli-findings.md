@@ -36,6 +36,10 @@ Anmeldung, dazu das am echten Konto getestete Skript `~/claude/proton-sync/proto
 - `create-folder` auf einen vorhandenen Ordner: Exit 1.
 - **Dauer kleiner Dateien:** einzeln im Mittel 1,9 s (Median 1,1 s, 10 Messungen), gemeinsam in einem
   Aufruf 0,2 s je Datei (10 und 30 Dateien). Ein neuer Ordner kostet einige Sekunden extra.
+  protonback lädt deshalb in Gruppen hoch; ein echter Lauf mit 60 Dateien in einem neuen Ordner
+  brauchte rund 25 s.
+- Verschwindet eine Datei während eines Gruppen-Uploads, fehlt der JSON-Bericht oder er ist
+  unvollständig. protonback wertet dann nichts als gesichert und versucht die Dateien einzeln.
 
 ---
 

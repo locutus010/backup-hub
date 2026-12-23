@@ -10,11 +10,14 @@ from typing import Callable
 
 from protonback.config import Config, Source
 from protonback.db import Database
-from protonback.diff import ARCHIVE_FORMAT, archive_dir, compute_diff, scan_source
-from protonback.proton import AuthError, NotFoundError, ProtonClient, ProtonError, UnsupportedNameError
+from protonback.diff import ARCHIVE_FORMAT, FileStat, archive_dir, compute_diff, scan_source
+from protonback.proton import (AuthError, NotFoundError, ProtonClient, ProtonError, UnsupportedNameError,
+                               literal_path)
 
 RETRIES = 3
 RETRY_SLEEP = 2.0
+BATCH_FILES = 50
+BATCH_BYTES = 256 * 1024 * 1024
 
 
 @dataclass
@@ -69,6 +72,47 @@ def index_key(cfg: Config, src: Source) -> str:
     return remote_path(cfg.remote_root, src, "").rstrip("/")
 
 
+@dataclass
+class _Upload:
+    src: Source
+    kind: str  # "new" oder "changed", zugleich der Zähler in RunResult
+    relpath: str
+    stat: FileStat
+
+    @property
+    def local(self) -> Path:
+        return Path(self.src.local_path) / self.relpath
+
+
+def _name_problem(up: _Upload) -> str | None:
+    try:
+        up.relpath.encode()
+        literal_path(up.local)
+    except UnicodeEncodeError:
+        return "Dateiname ist kein gültiges UTF-8"
+    except UnsupportedNameError as exc:
+        return str(exc)
+    return None
+
+
+def _groups(uploads: list[_Upload]) -> list[list[_Upload]]:
+    """Fasst Dateien desselben Ordners zusammen, begrenzt nach Anzahl und Größe."""
+    folders: dict[tuple[str, Path], list[_Upload]] = {}
+    for up in uploads:
+        folders.setdefault((up.src.name, up.local.parent), []).append(up)
+    result = []
+    for files in folders.values():
+        group, size = [], 0
+        for up in files:
+            if group and (len(group) >= BATCH_FILES or size + up.stat.size > BATCH_BYTES):
+                result.append(group)
+                group, size = [], 0
+            group.append(up)
+            size += up.stat.size
+        result.append(group)
+    return result
+
+
 def run_backup(cfg: Config, db: Database, client: ProtonClient, log: logging.Logger,
                on_progress: Callable[[Progress], None] | None = None,
                now: datetime | None = None) -> RunResult:
@@ -77,7 +121,8 @@ def run_backup(cfg: Config, db: Database, client: ProtonClient, log: logging.Log
     if problem:
         return RunResult("failed", problem)
 
-    deletions, uploads, scans = [], [], {}
+    deletions: list[tuple[Source, str]] = []
+    uploads: list[_Upload] = []
     for src in cfg.sources:
         try:
             local = scan_source(Path(src.local_path))
@@ -86,54 +131,98 @@ def run_backup(cfg: Config, db: Database, client: ProtonClient, log: logging.Log
         indexed = db.entries(index_key(cfg, src))
         if indexed and not local:
             return RunResult("failed", f"Quelle ist leer, Abbruch zur Sicherheit: {src.local_path}")
-        scans[src.name] = local
         d = compute_diff(local, indexed)
-        deletions += [(src, "deleted", rp) for rp in d.deleted]
-        uploads += [(src, "new", rp) for rp in d.new] + [(src, "changed", rp) for rp in d.changed]
+        deletions += [(src, rp) for rp in d.deleted]
+        uploads += [_Upload(src, "new", rp, local[rp]) for rp in d.new]
+        uploads += [_Upload(src, "changed", rp, local[rp]) for rp in d.changed]
     problem = _check_sources(cfg)
     if problem:
         return RunResult("failed", problem)
 
     result = RunResult()
-    work = deletions + uploads
+    total, done = len(deletions) + len(uploads), 0
     archive_root = archive_dir(cfg.archive_root, now)
-    log.info("Lauf startet: %d Aufgabe(n)", len(work))
-    for done, (src, kind, rp) in enumerate(work):
+    log.info("Lauf startet: %d Aufgabe(n)", total)
+
+    def progress(current: str) -> None:
         if on_progress:
-            on_progress(Progress(len(work), done, _printable(f"{src.name}/{rp}")))
+            on_progress(Progress(total, done, _printable(current)))
+
+    def failed(target: str, exc: ProtonError) -> bool:
+        """Zählt den Fehler. True, wenn der ganze Lauf enden muss."""
+        log.error("Fehlgeschlagen: %s (%s)", target, exc)
+        result.failed += 1
+        # Liegt es an Netz, Anmeldung oder NAS, würden auch alle weiteren Dateien scheitern.
+        problem = _preflight(cfg, client)
+        if problem:
+            result.status, result.message = "failed", problem
+        return problem is not None
+
+    def uploaded(up: _Upload) -> None:
+        db.upsert_file(index_key(cfg, up.src), up.relpath, up.stat)
+        setattr(result, up.kind, getattr(result, up.kind) + 1)
+        log.info("Hochgeladen (%s): %s", up.kind, remote_path(cfg.remote_root, up.src, up.relpath))
+
+    for src, rp in deletions:
+        progress(f"{src.name}/{rp}")
         target = remote_path(cfg.remote_root, src, rp)
         try:
-            rp.encode()
-        except UnicodeEncodeError:
-            log.error("Übersprungen, Dateiname ist kein gültiges UTF-8: %s", _printable(rp))
-            result.failed += 1
-            continue
-        try:
-            if kind == "deleted":
-                _archive(client, target, remote_path(archive_root, src, rp).rsplit("/", 1)[0], log)
-                db.remove_file(index_key(cfg, src), rp)
-                log.info("Archiviert: %s", target)
-            else:
-                _upload(client, Path(src.local_path) / rp, target.rsplit("/", 1)[0], log)
-                db.upsert_file(index_key(cfg, src), rp, scans[src.name][rp])
-                log.info("Hochgeladen (%s): %s", kind, target)
-            setattr(result, kind, getattr(result, kind) + 1)
+            _archive(client, target, remote_path(archive_root, src, rp).rsplit("/", 1)[0], log)
+            db.remove_file(index_key(cfg, src), rp)
+            result.deleted += 1
+            log.info("Archiviert: %s", target)
         except ProtonError as exc:
-            log.error("Fehlgeschlagen: %s (%s)", target, exc)
-            result.failed += 1
-            # Liegt es an Netz, Anmeldung oder NAS, würden auch alle weiteren Dateien scheitern.
-            problem = _preflight(cfg, client)
-            if problem:
-                result.status, result.message = "failed", problem
+            if failed(target, exc):
                 return result
-    if on_progress:
-        on_progress(Progress(len(work), len(work), ""))
+        done += 1
+
+    possible = []
+    for up in uploads:
+        reason = _name_problem(up)
+        if reason:
+            log.error("Übersprungen: %s (%s)", _printable(up.relpath), _printable(reason))
+            result.failed += 1
+            done += 1
+        else:
+            possible.append(up)
+
+    for group in _groups(possible):
+        first = group[0]
+        more = f" und {len(group) - 1} weitere" if len(group) > 1 else ""
+        progress(f"{first.src.name}/{first.relpath}{more}")
+        remote_dir = remote_path(cfg.remote_root, first.src, first.relpath).rsplit("/", 1)[0]
+        for up in _upload_group(client, group, remote_dir, uploaded, log):
+            try:
+                _upload(client, up.local, remote_dir, log)
+                uploaded(up)
+            except ProtonError as exc:
+                if failed(remote_path(cfg.remote_root, up.src, up.relpath), exc):
+                    return result
+        done += len(group)
+    progress("")
 
     _cleanup_archive(cfg, client, now, log)
     if result.failed:
         result.status = "ok_with_errors"
         result.message = f"{result.failed} Datei(en) fehlgeschlagen — nächster Lauf versucht es erneut."
     return result
+
+
+def _upload_group(client: ProtonClient, group: list[_Upload], remote_dir: str,
+                  uploaded: Callable[[_Upload], None], log: logging.Logger) -> list[_Upload]:
+    """Lädt die Gruppe in einem Aufruf hoch und liefert, was noch einzeln versucht werden muss."""
+    if len(group) == 1:
+        return group
+    try:
+        client.ensure_folder(remote_dir)
+        failures = client.upload_many([up.local for up in group], remote_dir)
+    except ProtonError as exc:
+        log.warning("Gruppe in %s fehlgeschlagen, versuche es einzeln: %s", remote_dir, exc)
+        return group
+    for up in group:
+        if up.local.name not in failures:
+            uploaded(up)
+    return [up for up in group if up.local.name in failures]
 
 
 def _retry(fn: Callable[[], None], log: logging.Logger, what: str) -> None:
