@@ -31,6 +31,14 @@ class Source:
 
 
 @dataclass
+class SyncPair:
+    name: str
+    local_path: str
+    remote_path: str  # voller Cloud-Pfad unter /my-files/
+    require_mount: bool = True
+
+
+@dataclass
 class Config:
     # Reale Proton-Drive-Wurzel ist /my-files (siehe docs/proton-cli-findings.md)
     remote_root: str = "/my-files/backup/nas"
@@ -38,6 +46,8 @@ class Config:
     archive_keep_days: int = 90
     schedule: str = "*-*-* 03:00:00"
     sources: list[Source] = field(default_factory=list)
+    sync_schedule: str = "hourly"
+    sync: list[SyncPair] = field(default_factory=list)
 
 
 def load(path: Path | None = None) -> Config:
@@ -52,6 +62,8 @@ def load(path: Path | None = None) -> Config:
         archive_keep_days=int(general.get("archive_keep_days", Config.archive_keep_days)),
         schedule=general.get("schedule", Config.schedule),
         sources=[Source(**s) for s in data.get("sources", [])],
+        sync_schedule=general.get("sync_schedule", Config.sync_schedule),
+        sync=[SyncPair(**s) for s in data.get("sync", [])],
     )
 
 
@@ -69,10 +81,29 @@ def validate(cfg: Config) -> None:
         raise ValueError("Archiv-Aufbewahrung darf nicht negativ sein.")
     targets = [f"{cfg.remote_root.rstrip('/')}/{s.remote_path.strip('/')}/" for s in cfg.sources]
     targets.append(cfg.archive_root.rstrip("/") + "/")
-    for i, a in enumerate(targets):
-        for b in targets[i + 1:]:
+    _validate_sync(cfg.sync)
+    _no_overlap("Cloud-Pfade", targets + [p.remote_path.rstrip("/") + "/" for p in cfg.sync])
+
+
+def _validate_sync(pairs: list[SyncPair]) -> None:
+    if len({p.name for p in pairs}) != len(pairs):
+        raise ValueError("Sync-Namen müssen eindeutig sein.")
+    for p in pairs:
+        if not p.name or not p.local_path or not p.remote_path:
+            raise ValueError("Sync unvollständig: Name, lokaler Pfad und Remote-Pfad sind Pflicht.")
+        if not os.path.isabs(p.local_path):
+            raise ValueError(f"Lokaler Sync-Pfad muss absolut sein: {p.local_path}")
+        parts = p.remote_path.rstrip("/").split("/")
+        if parts[:2] != ["", "my-files"] or len(parts) < 3 or {"", ".", ".."} & set(parts[1:]):
+            raise ValueError(f"Cloud-Pfad muss unter /my-files/ liegen: {p.remote_path}")
+    _no_overlap("Lokale Sync-Ordner", [os.path.normpath(p.local_path) + "/" for p in pairs])
+
+
+def _no_overlap(what: str, paths: list[str]) -> None:
+    for i, a in enumerate(paths):
+        for b in paths[i + 1:]:
             if a.startswith(b) or b.startswith(a):
-                raise ValueError(f"Cloud-Pfade überschneiden sich: {a} und {b}")
+                raise ValueError(f"{what} überschneiden sich: {a} und {b}")
 
 
 def save(cfg: Config, path: Path | None = None) -> None:
@@ -85,7 +116,9 @@ def save(cfg: Config, path: Path | None = None) -> None:
             "archive_root": cfg.archive_root,
             "archive_keep_days": cfg.archive_keep_days,
             "schedule": cfg.schedule,
+            "sync_schedule": cfg.sync_schedule,
         },
         "sources": [asdict(s) for s in cfg.sources],
+        "sync": [asdict(s) for s in cfg.sync],
     }
     path.write_text(tomli_w.dumps(doc))

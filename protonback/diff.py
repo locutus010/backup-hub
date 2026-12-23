@@ -21,13 +21,17 @@ class Diff:
     deleted: list[str] = field(default_factory=list)
 
 
+WORK_DIR = ".protonback"  # Papierkorb und Zwischenablage des Syncs
+
+
 def _raise(exc: OSError) -> None:
     raise exc
 
 
 def scan_source(root: Path) -> dict[str, FileStat]:
     result: dict[str, FileStat] = {}
-    for dirpath, _dirs, files in os.walk(root, onerror=_raise):
+    for dirpath, dirs, files in os.walk(root, onerror=_raise):
+        dirs[:] = [d for d in dirs if d != WORK_DIR]
         for name in files:
             path = Path(dirpath) / name
             try:

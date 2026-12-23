@@ -53,3 +53,11 @@ def test_scan_source_raises_on_unreadable_folder(tmp_path):
 def test_archive_dir_contains_time():
     moment = datetime(2026, 12, 23, 3, 0, 5)
     assert archive_dir("/my-files/archiv/", moment) == "/my-files/archiv/2026-12-23_03-00-05"
+
+
+def test_scan_source_skips_work_dir(tmp_path):
+    for folder in (tmp_path, tmp_path / "tief"):
+        (folder / ".protonback" / "papierkorb").mkdir(parents=True)
+        (folder / ".protonback" / "papierkorb" / "alt.txt").write_text("x")
+        (folder / "da.txt").write_text("x")
+    assert set(scan_source(tmp_path)) == {"da.txt", "tief/da.txt"}

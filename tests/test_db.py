@@ -1,6 +1,8 @@
+import sqlite3
+
 import pytest
 
-from protonback.db import AlreadyRunning, Database, RunLock
+from protonback.db import AlreadyRunning, Database, RunLock, SyncState
 from protonback.diff import FileStat
 
 
@@ -59,3 +61,42 @@ def test_abort_stale_runs_only_touches_running(tmp_path):
     db.finish_run(done, "ok")
     assert db.abort_stale_runs() == 1
     assert {r.id: r.status for r in db.last_runs()} == {done: "ok", stale: "aborted"}
+
+
+def test_sync_state_roundtrip(db):
+    old, new = SyncState(1, 2, "a", "a"), SyncState(3, 4, "b", "rev:9")
+    db.sync_put("p1", "x.txt", old)
+    db.sync_put("p1", "x.txt", new)
+    db.sync_put("p2", "x.txt", old)
+    db.sync_put("p1", "weg.txt", old)
+    db.sync_drop("p1", "weg.txt")
+    assert db.sync_entries("p1") == {"x.txt": new}
+    assert db.sync_entries("p2") == {"x.txt": old}
+
+
+def test_sync_folders_roundtrip(db):
+    for pair, folder in (("p1", "a"), ("p1", "a"), ("p1", "b"), ("p2", "c")):
+        db.sync_put_folder(pair, folder)
+    db.sync_drop_folder("p1", "b")
+    assert (db.sync_folders("p1"), db.sync_folders("p2")) == ({"a"}, {"c"})
+
+
+def test_abort_stale_runs_only_affects_its_mode(db):
+    db.start_run("backup.log")
+    db.start_run("sync.log", mode="sync")
+    assert db.abort_stale_runs() == 1
+    assert [(r.mode, r.status) for r in db.last_runs()] == [("sync", "running"), ("backup", "aborted")]
+    assert [r.log_path for r in db.last_runs(mode="sync")] == ["sync.log"]
+
+
+def test_old_database_gets_mode_column(tmp_path):
+    path = tmp_path / "alt.sqlite"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, finished_at TEXT,"
+                " status TEXT NOT NULL, new_count INTEGER NOT NULL DEFAULT 0, changed_count INTEGER NOT NULL DEFAULT 0,"
+                " deleted_count INTEGER NOT NULL DEFAULT 0, failed_count INTEGER NOT NULL DEFAULT 0,"
+                " message TEXT NOT NULL DEFAULT '', log_path TEXT NOT NULL DEFAULT '')")
+    con.execute("INSERT INTO runs (started_at, status) VALUES ('2026', 'ok')")
+    con.commit()
+    con.close()
+    assert [(r.status, r.mode) for r in Database(path).last_runs()] == [("ok", "backup")]
