@@ -336,6 +336,20 @@ def test_local_edit_just_before_trashing_survives(env, remote):
     env.settled({"a.txt": "GERADE GETIPPT", "sub/b.txt": "B"})
 
 
+def test_file_back_on_nas_is_not_trashed_in_cloud(env, remote):
+    (env.nas / "a.txt").unlink()
+
+    def save_again(progress):
+        if progress.done == 0:
+            env.write("a.txt", "neu gespeichert", NEW)
+
+    result = env.run(on_progress=save_again)
+    assert (result.deleted_remote, result.failed) == (0, 0)
+    assert remote.trashed == {}
+    assert counts(env.run()) == (1, 0, 0, 0, 0, 0)
+    env.settled({"a.txt": "neu gespeichert", "sub/b.txt": "B"})
+
+
 def test_corrupt_download_is_rejected(env, remote, monkeypatch):
     remote.put(f"{C}/a.txt", "A2", NEW)
     original = ProtonClient.download_many

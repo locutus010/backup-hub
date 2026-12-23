@@ -487,7 +487,10 @@ class _Run:
         names = {plan.remote.files[n].uid: n for n in plan.actions[Action.TRASH_REMOTE]}
         if not names:
             return
+        total = len(names)
         self.progress(next(iter(names.values())))
+        # Viele Programme speichern über kurzes Löschen und Neuanlegen; der nächste Lauf lädt die Datei dann hoch.
+        names = {uid: n for uid, n in names.items() if not os.path.lexists(plan.root / plan.local.place(n))}
         try:
             failed = self.client.trash_many({uid: self._cloud_place(plan, n) for uid, n in names.items()})
         except ProtonError as exc:
@@ -497,7 +500,7 @@ class _Run:
                 self.db.sync_drop(plan.key, name)
                 self.result.deleted_remote += 1
                 self.log.info("%s: in der Cloud in den Papierkorb: %s", plan.pair.name, name)
-        self.done += len(names)
+        self.done += total
         for uid, reason in failed.items():
             self.fail(plan, names[uid], reason)
 

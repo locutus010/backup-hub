@@ -90,6 +90,10 @@ Die Datei mit der neueren Änderungszeit behält den Namen, die andere wird
 - **Downloads** gehen erst in `.protonback/tmp`, werden per SHA1 geprüft und dann an ihren Platz geschoben. Hat
   sich die lokale Datei seit dem Auflisten geändert oder liegt dort plötzlich etwas, bleibt sie unberührt und zählt
   als Fehler. Das Änderungsdatum aus der Cloud wird übernommen.
+- **Direkt vor jeder Löschung** wird noch einmal nachgesehen: Eine inzwischen geänderte NAS-Datei kommt nicht in den
+  Papierkorb, und ist eine gelöschte Datei auf dem NAS wieder da, bleibt die Cloud-Datei liegen.
+- **NAS während des Laufs ausgehängt:** Der Lauf endet sofort. Sonst landeten Downloads im leeren Mountpunkt und
+  gälten beim nächsten Mal als auf dem NAS gelöscht.
 - **Namen** werden für den Vergleich nach Unicode NFC vereinheitlicht, damit `ä` aus verschiedenen Systemen gleich ist.
 - **Getrennt vom Backup:** Cloud-Ziele von Sync, Backup und Archiv dürfen sich nicht überschneiden, lokale
   Sync-Ordner nicht untereinander. Das Backup lässt `.protonback`-Ordner aus.
@@ -110,7 +114,7 @@ Bei Konflikten stand „die neuere gewinnt" zur Wahl; der Nutzer hat „beide be
 ## Meldungen
 
 Status, Log und Historie wie beim Backup, mit Zählern für hochgeladen, heruntergeladen, gelöscht (NAS/Cloud), Konflikte
-und Fehler. Weil der Sync stündlich läuft, kommt eine Benachrichtigung nur, wenn sich die Meldung gegenüber dem
+und Fehler. Logdateien werden nach 30 Tagen gelöscht. Weil der Sync stündlich läuft, kommt eine Benachrichtigung nur, wenn sich die Meldung gegenüber dem
 vorigen Sync-Lauf geändert hat, und immer bei neuen Konflikten.
 
 ## Bekannte Grenzen
