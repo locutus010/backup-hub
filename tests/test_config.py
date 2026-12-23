@@ -93,3 +93,65 @@ def test_validate_rejects_dangerous_sync(cfg, text):
 
 def test_validate_allows_backup_of_a_synced_folder():
     config.validate(Config(sources=[Source("q", "/mnt/s", "q")], sync=[sync()]))
+
+
+def test_old_config_loads_as_manual_jobs():
+    config.config_dir().mkdir(parents=True)
+    config.config_path().write_text('''
+[general]
+schedule = "*-*-* 02:00:00"
+archive_keep_days = 30
+[[sources]]
+name = "fotos"
+local_path = "/mnt/nas/fotos"
+remote_path = "fotos"
+[[sync]]
+name = "fotos"
+local_path = "/mnt/nas/doku"
+remote_path = "/my-files/Doku"
+''')
+    source, pair = config.load().jobs
+    assert (source.schedule, source.keep_days, source.paused) == ("manual", 30, False)
+    assert pair.schedule == "manual"
+    assert len(source.id) == 8 and source.id != pair.id
+    assert [j.id for j in config.load().jobs] == [source.id, pair.id]
+
+
+def test_jobs_roundtrip_with_ids():
+    source = Source("a", "/x", "a", id="0123abcd", schedule="daily 03:00", paused=True, keep_days=7)
+    pair = SyncPair("b", "/y", "/my-files/B", id="ffff0000", schedule="hourly")
+    config.save(Config(sources=[source], sync=[pair]))
+    loaded = config.load()
+    assert loaded.jobs == [source, pair]
+    assert [config.kind(j) for j in loaded.jobs] == ["backup", "sync"]
+
+
+@pytest.mark.parametrize("cfg, text", [
+    (Config(sources=[Source("a", "/x", "a", id="1")], sync=[SyncPair("s", "/s", "/my-files/S", id="1")]), "Kennung"),
+    (Config(sources=[Source("a", "/x", "a", schedule="täglich")]), "Zeitplan"),
+    (Config(sources=[Source("a", "/x", "a", keep_days=-1)]), "negativ"),
+])
+def test_invalid_jobs_are_rejected(cfg, text):
+    with pytest.raises(ValueError, match=text):
+        config.validate(cfg)
+
+
+def test_only_keeps_one_job():
+    cfg = Config(archive_root="/my-files/x", sources=[Source("a", "/x", "a"), Source("b", "/y", "b")], sync=[sync()])
+    only = cfg.only(cfg.job(cfg.sync[0].id))
+    assert (only.sources, only.sync, only.archive_root) == ([], cfg.sync, "/my-files/x")
+    assert cfg.only(cfg.sources[1]).jobs == [cfg.sources[1]]
+    with pytest.raises(KeyError):
+        cfg.job("gibtsnicht")
+
+
+def test_failed_save_keeps_the_old_file(monkeypatch):
+    config.save(Config(sync=[sync()]))
+
+    def broken(*args):
+        raise OSError("Platte voll")
+
+    monkeypatch.setattr(config.os, "replace", broken)
+    with pytest.raises(OSError):
+        config.save(Config())
+    assert len(config.load().sync) == 1

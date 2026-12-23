@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import secrets
 import tomllib
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import tomli_w
+
+from protonback import schedule as schedules
 
 
 def config_dir() -> Path:
@@ -22,12 +26,28 @@ def config_path() -> Path:
     return config_dir() / "config.toml"
 
 
+def new_id() -> str:
+    return secrets.token_hex(4)
+
+
+def _derived_id(kind: str, name: str) -> str:
+    """Feste Kennung für Einträge, die von Hand ohne id angelegt wurden."""
+    return hashlib.sha1(f"{kind}:{name}".encode()).hexdigest()[:8]
+
+
 @dataclass
 class Source:
     name: str
     local_path: str
     remote_path: str
     require_mount: bool = True
+    id: str = ""
+    schedule: str = "manual"
+    paused: bool = False
+    keep_days: int = 90  # Aufbewahrung alter Versionen, 0 = unbegrenzt
+
+    def __post_init__(self) -> None:
+        self.id = self.id or _derived_id("backup", self.name)
 
 
 @dataclass
@@ -36,6 +56,19 @@ class SyncPair:
     local_path: str
     remote_path: str  # voller Cloud-Pfad unter /my-files/
     require_mount: bool = True
+    id: str = ""
+    schedule: str = "manual"
+    paused: bool = False
+
+    def __post_init__(self) -> None:
+        self.id = self.id or _derived_id("sync", self.name)
+
+
+Job = Source | SyncPair
+
+
+def kind(job: Job) -> str:
+    return "backup" if isinstance(job, Source) else "sync"
 
 
 @dataclass
@@ -49,6 +82,21 @@ class Config:
     sync_schedule: str = "hourly"
     sync: list[SyncPair] = field(default_factory=list)
 
+    @property
+    def jobs(self) -> list[Job]:
+        return [*self.sources, *self.sync]
+
+    def job(self, job_id: str) -> Job:
+        for job in self.jobs:
+            if job.id == job_id:
+                return job
+        raise KeyError(job_id)
+
+    def only(self, job: Job) -> Config:
+        """Dieselben Einstellungen mit genau einem Job."""
+        backup = kind(job) == "backup"
+        return replace(self, sources=[job] if backup else [], sync=[] if backup else [job])
+
 
 def load(path: Path | None = None) -> Config:
     path = path or config_path()
@@ -56,12 +104,13 @@ def load(path: Path | None = None) -> Config:
         return Config()
     data = tomllib.loads(path.read_text())
     general = data.get("general", {})
+    keep_days = int(general.get("archive_keep_days", Config.archive_keep_days))
     return Config(
         remote_root=general.get("remote_root", Config.remote_root),
         archive_root=general.get("archive_root", Config.archive_root),
-        archive_keep_days=int(general.get("archive_keep_days", Config.archive_keep_days)),
+        archive_keep_days=keep_days,
         schedule=general.get("schedule", Config.schedule),
-        sources=[Source(**s) for s in data.get("sources", [])],
+        sources=[Source(**({"keep_days": keep_days} | s)) for s in data.get("sources", [])],
         sync_schedule=general.get("sync_schedule", Config.sync_schedule),
         sync=[SyncPair(**s) for s in data.get("sync", [])],
     )
@@ -81,7 +130,13 @@ def validate(cfg: Config) -> None:
         raise ValueError("Archiv-Aufbewahrung darf nicht negativ sein.")
     targets = [f"{cfg.remote_root.rstrip('/')}/{s.remote_path.strip('/')}/" for s in cfg.sources]
     targets.append(cfg.archive_root.rstrip("/") + "/")
+    for job in cfg.jobs:
+        schedules.parse(job.schedule)
+    if any(s.keep_days < 0 for s in cfg.sources):
+        raise ValueError("Aufbewahrung darf nicht negativ sein.")
     _validate_sync(cfg.sync)
+    if len({job.id for job in cfg.jobs}) != len(cfg.jobs):
+        raise ValueError("Zwei Jobs haben dieselbe Kennung.")
     _no_overlap("Cloud-Pfade", targets + [p.remote_path.rstrip("/") + "/" for p in cfg.sync])
 
 
@@ -121,4 +176,6 @@ def save(cfg: Config, path: Path | None = None) -> None:
         "sources": [asdict(s) for s in cfg.sources],
         "sync": [asdict(s) for s in cfg.sync],
     }
-    path.write_text(tomli_w.dumps(doc))
+    draft = path.with_name(path.name + ".tmp")
+    draft.write_text(tomli_w.dumps(doc))
+    os.replace(draft, path)  # ein Abbruch hinterlässt nie eine halbe Datei
