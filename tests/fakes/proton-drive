@@ -8,7 +8,8 @@
 
 Bewusst streng wie das Original: Zielordner müssen existieren, ein Upload ohne
 Konfliktstrategie und ein Verschieben auf einen belegten Namen schlagen fehl.
-Lokale Pfade mit [ * ? { sind Suchmuster, Cloud-Pfade nicht.
+Lokale Pfade mit [ * ? { sind Suchmuster, Cloud-Pfade nicht. move und trash melden
+Fehler einzelner Einträge nur im JSON, mit Exit 0.
 """
 import glob
 import json
@@ -95,6 +96,11 @@ def main():
             found = glob.glob(src) if re.search(r"[\[*?{]", src) else [src]
             paths += found or die(f"No paths matched: {src}")
         for src in paths:
+            if f"{parent}/{Path(src).name}" in folders:
+                error = "ValidationError: You can only upload a new version to a file"
+                print(json.dumps({"transferredItems": 0, "skippedItems": 0, "failedItems": 1,
+                                  "failures": [{"name": Path(src).name, "error": error}]}))
+                die("1 item(s) failed to upload")
             content = Path(src).read_text()
             versions = files.setdefault(f"{parent}/{Path(src).name}", [])
             if not versions or versions[-1] != content:
@@ -110,18 +116,24 @@ def main():
         for src in sources:
             need(src, files)
         need(parent, folders)
+        report = []
         for src in sources:
             target = f"{parent}/{src.rsplit('/', 1)[1]}"
             if target in files:
-                die("A file or folder with that name already exists")
+                report.append({"uid": src, "ok": False,
+                               "error": {"name": "NodeWithSameNameExistsValidationError", "code": 2500}})
+                continue
             files[target] = files.pop(src)
+            report.append({"uid": src, "ok": True})
         save()
+        print(json.dumps(report) if opts.get("-j") else "")
     elif cmd == "trash":
         need(pos[0], folders, files)
         inside = lambda p: p == pos[0] or p.startswith(pos[0] + "/")
         state["folders"] = [p for p in folders if not inside(p)]
         state["files"] = {p: v for p, v in files.items() if not inside(p)}
         save()
+        print(json.dumps([{"uid": pos[0], "ok": True}]) if opts.get("-j") else "")
     else:
         die(f"Usage: unknown {cmd}")
 

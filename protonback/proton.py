@@ -55,6 +55,14 @@ def _literal(local: Path) -> str:
     return re.sub(r"[\[*?{]", r"[\g<0>]", text)
 
 
+def _failures(stdout: str) -> str:
+    """Gründe aus dem JSON-Bericht eines Uploads; stderr nennt dort nur die Anzahl."""
+    try:
+        return "; ".join(str(f["error"]) for f in json.loads(stdout)["failures"])
+    except (ValueError, KeyError, TypeError):
+        return ""
+
+
 class ProtonClient:
     def __init__(self, binary: str | None = None):
         self.binary = binary or default_binary()
@@ -69,7 +77,7 @@ class ProtonClient:
         except subprocess.TimeoutExpired:
             raise ProtonError(f"Zeitüberschreitung bei: {' '.join(args[:2])}")
         if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout).strip()
+            err = _failures(proc.stdout) or (proc.stderr or proc.stdout).strip()
             low = err.lower()
             if any(h in low for h in AUTH_HINTS):
                 raise AuthError(err)
@@ -84,6 +92,15 @@ class ProtonClient:
             return json.loads(out)
         except json.JSONDecodeError:
             raise ProtonError(f"Unerwartete Ausgabe von proton-drive: {out[:200]}")
+
+    def _change(self, *args: str) -> None:
+        """move und trash enden auch bei Fehlern mit Exit 0, nur das JSON sagt die Wahrheit."""
+        report = self._json("filesystem", args[0], "-j", *args[1:])
+        if not isinstance(report, list) or not report:
+            raise ProtonError(f"Unerwartete Antwort auf {args[0]}: {report}")
+        for item in report:
+            if item.get("ok") is not True:
+                raise ProtonError(f"{args[0]} fehlgeschlagen: {item.get('error', item)}")
 
     def check_session(self) -> bool:
         try:
@@ -123,7 +140,7 @@ class ProtonClient:
             self._known_folders.add(path)
 
     def upload(self, local: Path, remote_dir: str) -> None:
-        self._run("filesystem", "upload", "-f", "create-new-revision", "-d", "merge",
+        self._run("filesystem", "upload", "-j", "-f", "create-new-revision", "-d", "merge",
                   _literal(local), remote_dir, timeout=TRANSFER_TIMEOUT)
 
     def download(self, remote_path: str, local_dir: Path) -> None:
@@ -131,10 +148,10 @@ class ProtonClient:
                   remote_path, str(local_dir), timeout=TRANSFER_TIMEOUT)
 
     def move(self, remote_path: str, remote_dir: str) -> None:
-        self._run("filesystem", "move", remote_path, remote_dir)
+        self._change("move", remote_path, remote_dir)
 
     def trash(self, remote_path: str) -> None:
-        self._run("filesystem", "trash", remote_path)
+        self._change("trash", remote_path)
 
     def folder_size(self, remote_path: str) -> int:
         return int(self._json("filesystem", "size", "-j", remote_path)["size"])

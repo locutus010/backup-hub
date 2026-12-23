@@ -101,6 +101,17 @@ def test_failed_archiving_keeps_file_and_index(env):
     assert env.run().deleted == 1
 
 
+def test_silently_failed_move_keeps_file_and_index(env):
+    for _ in range(2):  # zweimal dasselbe Archiv: der Name ist beim zweiten Mal belegt
+        (env.src / "a.txt").write_text("hallo")
+        env.run()
+        (env.src / "a.txt").unlink()
+        result = env.run()
+    assert (result.status, result.failed, result.deleted) == ("ok_with_errors", 1, 0)
+    assert f"{NAS}/a.txt" in env.remote.files
+    assert "a.txt" in env.db.entries(NAS)
+
+
 def test_deleted_file_already_missing_in_cloud_is_deindexed(env):
     env.run()
     (env.src / "a.txt").unlink()

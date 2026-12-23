@@ -43,7 +43,7 @@
 | 8 | `engine.py` | erledigt |
 | 9 | `runner.py`, `__main__.py` | erledigt |
 | 10 | `scheduler.py`, Befehl `timer` | erledigt |
-| 11 | `README.md`, Test am echten Konto — **danach entscheidet der Nutzer über Etappe 2** | README fertig, Test offen |
+| 11 | `README.md`, Test am echten Konto — **danach entscheidet der Nutzer über Etappe 2** | Test bestanden, Inbetriebnahme offen |
 | **Etappe 2** | **Oberfläche** | |
 | 12 | `tui/app.py`, `tui/overview.py` | offen |
 | 13 | `tui/sources.py` | offen |

@@ -88,7 +88,8 @@ Der Zielordner muss vorher existieren.
 - Leere Ordner werden nicht gesichert und bleiben nach dem Archivieren in der Cloud stehen. Wird ein
   Ordner durch eine gleichnamige Datei ersetzt, schlägt deren Upload fehl.
 - Umbenennen zählt als „gelöscht und neu": Die Datei wird neu hochgeladen, die alte archiviert.
-- Symlinks werden nicht gesichert, Dateinamen ohne gültiges UTF-8 übersprungen und gemeldet.
+- Symlinks werden nicht gesichert. Übersprungen und gemeldet werden Dateinamen, die die Proton-CLI
+  nicht annimmt: ohne gültiges UTF-8, mit Klammern wie `{x,y}`, mit Backslash neben `[ * ? {`.
 - Ist eine früher gefüllte Quelle leer, bricht der Lauf ab. Ist das gewollt, die Quelle aus der
   Config entfernen.
 - Alte Archive wandern in den Proton-Papierkorb und belegen Platz, bis du ihn leerst.

@@ -70,6 +70,31 @@ def test_move_download_trash_and_size(remote, tmp_path):
     assert remote.files == {}
 
 
+def test_move_detects_failure_despite_exit_code_zero(remote):
+    files = {"/my-files/a.txt": ["neu"], "/my-files/x/a.txt": ["alt"]}
+    remote.patch(folders=["/my-files", "/my-files/x"], files=files)
+    with pytest.raises(ProtonError, match="NodeWithSameNameExists"):
+        ProtonClient().move("/my-files/a.txt", "/my-files/x")
+    assert remote.files == files
+
+
+@pytest.mark.parametrize("output", ["", "[]", "{}", '[{"uid": "x"}]'])
+def test_move_and_trash_never_assume_success(monkeypatch, output):
+    client = ProtonClient()
+    monkeypatch.setattr(client, "_run", lambda *a, **k: output)
+    with pytest.raises(ProtonError):
+        client.move("/my-files/a", "/my-files/b")
+    with pytest.raises(ProtonError):
+        client.trash("/my-files/a")
+
+
+def test_upload_error_names_the_reason(remote, tmp_path):
+    (tmp_path / "x").write_text("Datei heißt wie ein Cloud-Ordner")
+    remote.patch(folders=["/my-files", "/my-files/x"])
+    with pytest.raises(ProtonError, match="only upload a new version to a file"):
+        ProtonClient().upload(tmp_path / "x", "/my-files")
+
+
 def test_missing_session(remote):
     remote.patch(logged_in=False)
     assert ProtonClient().check_session() is False

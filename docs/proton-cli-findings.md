@@ -20,8 +20,22 @@ Anmeldung, dazu das am echten Konto getestete Skript `~/claude/proton-sync/proto
 | `/` in Namen | mit Backslash maskieren: `foo\/bar` | Hilfe |
 | Dauer | ein `list`-Aufruf etwa 0,75 s | gemessen |
 
-Noch offen, wird in Task 11 am echten Konto geprüft: Dauer pro kleinem Upload, Verhalten bei
-belegtem Zielnamen (`move`), Anlegen und Hochladen mit Umlauten im Pfad.
+### Test am echten Konto (2026-12-23, Ordner `/my-files/protonback-test`)
+
+- **`move` endet auch bei Fehlern mit Exit 0.** Nur `-j` zeigt es: `[{"uid", "ok": false, "error": …}]`,
+  etwa bei belegtem Zielnamen (`NodeWithSameNameExistsValidationError`). Ist schon der Quellpfad falsch,
+  kommt Exit 1. Für `trash` wird dasselbe Format angenommen, aber nicht getestet: Der Papierkorb des
+  Nutzers blieb unberührt. Weicht es ab, meldet protonback eine Warnung beim Archiv-Aufräumen.
+- **Lokale Pfade mit `[`, `*`, `?` oder `{` sind Suchmuster**, Cloud-Pfade nicht. Backslash maskiert
+  nicht, Zeichenklassen schon: `[[]`, `[*]`, `[?]`, `[{]`. Nicht möglich sind `{x,y}` und Musterzeichen
+  zusammen mit einem Backslash.
+- `upload -j` meldet `transferredItems`, `skippedItems`, `failedItems` und `failures: [{name, error}]`;
+  bei Fehlern Exit 1, auch wenn andere Dateien im selben Aufruf gelangen.
+- Umlaute, Leerzeichen, führender Bindestrich und leere Dateien funktionieren.
+- Beim Verschieben ins Archiv bleiben alle Versionen erhalten.
+- `create-folder` auf einen vorhandenen Ordner: Exit 1.
+- **Dauer kleiner Dateien:** einzeln im Mittel 1,9 s (Median 1,1 s, 10 Messungen), gemeinsam in einem
+  Aufruf 0,2 s je Datei (10 und 30 Dateien). Ein neuer Ordner kostet einige Sekunden extra.
 
 ---
 

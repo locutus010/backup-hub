@@ -27,7 +27,8 @@ uv run protonback                    # TUI (ab Task 12)
 
 Der Plan `docs/superpowers/plans/2026-07-12-protonback.md` ist die maßgebliche Quelle (am
 2026-12-23 für CLI 0.9.0 überarbeitet). **Tasks 1–10 sind implementiert**, dazu
-das README aus Task 11. Offen ist dort der Test am echten Konto (nur mit Zustimmung des Nutzers). Etappe 1 (Tasks 6–11) liefert das automatische Backup ohne
+das README aus Task 11. Der Test am
+echten Konto ist bestanden, offen ist die Inbetriebnahme mit den echten Quellen. Etappe 1 (Tasks 6–11) liefert das automatische Backup ohne
 Oberfläche und endet mit einem Test am echten Konto. Danach entscheidet der Nutzer, ob Etappe 2
 (TUI, Tasks 12–15) gebaut wird.
 
@@ -97,7 +98,8 @@ Belegt in `docs/proton-cli-findings.md` (CLI 0.9.0, oberer Abschnitt ist maßgeb
 - Fehler kommen als Text auf stderr mit Exit 1: `You need to login first`, `Node not found: …`.
 - `--help` funktioniert nur für vollständige Kommandos, nicht für Gruppen.
 
-Noch offen (Task 11): Dauer pro Upload, `move` auf einen belegten Namen, Umlaute im Pfad.
+- **`move` meldet Fehler nur im JSON, mit Exit 0.** Deshalb immer `-j` und `ok` prüfen.
+- Lokale Pfade mit `[ * ? {` sind Suchmuster; `_literal` in `proton.py` maskiert sie.
 
 ## Konventionen
 
