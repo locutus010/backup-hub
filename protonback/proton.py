@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -24,6 +25,10 @@ class NotFoundError(ProtonError):
     pass
 
 
+class UnsupportedNameError(ProtonError):
+    pass
+
+
 @dataclass
 class RemoteEntry:
     name: str
@@ -38,6 +43,16 @@ def default_binary() -> str:
         return env
     found = shutil.which("proton-drive")
     return found or str(Path.home() / ".local" / "bin" / "proton-drive")
+
+
+def _literal(local: Path) -> str:
+    """Die CLI deutet lokale Pfade mit [ * ? { als Suchmuster; hier trifft das Muster genau den Pfad."""
+    text = str(local)
+    if not re.search(r"[\[*?{]", text):
+        return text
+    if "\\" in text or re.search(r"\{.*(,|\.\.).*\}", text):
+        raise UnsupportedNameError(f"Name kann von der Proton-CLI nicht hochgeladen werden, bitte umbenennen: {text}")
+    return re.sub(r"[\[*?{]", r"[\g<0>]", text)
 
 
 class ProtonClient:
@@ -109,7 +124,7 @@ class ProtonClient:
 
     def upload(self, local: Path, remote_dir: str) -> None:
         self._run("filesystem", "upload", "-f", "create-new-revision", "-d", "merge",
-                  str(local), remote_dir, timeout=TRANSFER_TIMEOUT)
+                  _literal(local), remote_dir, timeout=TRANSFER_TIMEOUT)
 
     def download(self, remote_path: str, local_dir: Path) -> None:
         self._run("filesystem", "download", "-f", "rename", "-d", "merge",

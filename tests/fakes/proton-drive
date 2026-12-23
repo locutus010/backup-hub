@@ -8,9 +8,12 @@
 
 Bewusst streng wie das Original: Zielordner müssen existieren, ein Upload ohne
 Konfliktstrategie und ein Verschieben auf einen belegten Namen schlagen fehl.
+Lokale Pfade mit [ * ? { sind Suchmuster, Cloud-Pfade nicht.
 """
+import glob
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -87,7 +90,11 @@ def main():
         need(parent, folders)
         if opts.get("-f") != "create-new-revision" or opts.get("-d") != "merge":
             die("Interactive prompt: conflict strategy missing")
+        paths = []
         for src in sources:
+            found = glob.glob(src) if re.search(r"[\[*?{]", src) else [src]
+            paths += found or die(f"No paths matched: {src}")
+        for src in paths:
             content = Path(src).read_text()
             versions = files.setdefault(f"{parent}/{Path(src).name}", [])
             if not versions or versions[-1] != content:

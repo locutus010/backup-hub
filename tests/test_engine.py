@@ -197,6 +197,13 @@ def test_source_loss_during_run_aborts(env, monkeypatch):
     assert "Quelle fehlt" in result.message
 
 
+def test_unsupported_name_fails_without_retries(env, monkeypatch):
+    (env.src / "{x,y}.txt").write_text("x")
+    monkeypatch.setattr(engine.time, "sleep", lambda s: pytest.fail("unnötige Wiederholung"))
+    result = env.run()
+    assert (result.status, result.new, result.failed) == ("ok_with_errors", 2, 1)
+
+
 def test_filename_that_is_not_utf8_fails_alone(env):
     with open(os.fsencode(env.src) + b"/gr\xfc\xdfe.txt", "w") as fh:
         fh.write("x")

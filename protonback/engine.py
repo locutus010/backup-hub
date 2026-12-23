@@ -11,7 +11,7 @@ from typing import Callable
 from protonback.config import Config, Source
 from protonback.db import Database
 from protonback.diff import ARCHIVE_FORMAT, archive_dir, compute_diff, scan_source
-from protonback.proton import AuthError, NotFoundError, ProtonClient, ProtonError
+from protonback.proton import AuthError, NotFoundError, ProtonClient, ProtonError, UnsupportedNameError
 
 RETRIES = 3
 RETRY_SLEEP = 2.0
@@ -140,7 +140,7 @@ def _retry(fn: Callable[[], None], log: logging.Logger, what: str) -> None:
     for attempt in range(1, RETRIES + 1):
         try:
             return fn()
-        except (AuthError, NotFoundError):
+        except (AuthError, NotFoundError, UnsupportedNameError):
             raise
         except ProtonError as exc:
             log.warning("Versuch %d/%d für %s fehlgeschlagen: %s", attempt, RETRIES, what, exc)

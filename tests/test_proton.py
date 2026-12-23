@@ -3,7 +3,7 @@ import subprocess
 import pytest
 
 from protonback import proton
-from protonback.proton import AuthError, NotFoundError, ProtonClient, ProtonError
+from protonback.proton import AuthError, NotFoundError, ProtonClient, ProtonError, UnsupportedNameError
 
 
 def test_list_maps_real_json_schema(remote):
@@ -40,6 +40,23 @@ def test_upload_requires_folder_and_keeps_old_version(remote, tmp_path):
     local.write_text("neu")
     client.upload(local, "/my-files")
     assert remote.files == {"/my-files/a.txt": ["alt", "neu"]}
+
+
+@pytest.mark.parametrize("name", ["[a] b.txt", "st*rn.txt", "fr?ge.txt", "{x}.txt", "zu].txt", "zu\\rück.txt"])
+def test_upload_takes_pattern_characters_literally(remote, tmp_path, name):
+    folder = tmp_path / "ordner [2024]" if name == "[a] b.txt" else tmp_path
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_text("richtig")
+    for decoy in ("a b.txt", "stern.txt", "frage.txt"):
+        (folder / decoy).write_text("falsch")
+    ProtonClient().upload(folder / name, "/my-files")
+    assert remote.files == {f"/my-files/{name}": ["richtig"]}
+
+
+@pytest.mark.parametrize("name", ["{x,y}.txt", "{1..3}.txt", "[a]\\b.txt"])
+def test_upload_rejects_names_the_cli_cannot_take(remote, tmp_path, name):
+    with pytest.raises(UnsupportedNameError, match="umbenennen"):
+        ProtonClient().upload(tmp_path / name, "/my-files")
 
 
 def test_move_download_trash_and_size(remote, tmp_path):
