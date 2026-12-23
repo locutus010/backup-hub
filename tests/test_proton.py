@@ -168,3 +168,23 @@ def test_default_binary_finds_local_bin_without_path(monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", "")
     monkeypatch.setenv("HOME", str(tmp_path))
     assert proton.default_binary() == str(tmp_path / ".local/bin/proton-drive")
+
+
+def test_download_many_restores_names_the_cli_changes(remote, tmp_path):
+    names = ["a*.txt", "a?.txt", "a_.txt", 'x: "1" <2>|3\\4', "normal ü.txt"]
+    for name in names:
+        remote.put(f"/my-files/{name}", f"Inhalt von {name}")
+    target = tmp_path / "ziel"
+    target.mkdir()
+    ProtonClient().download_many([f"/my-files/{name}" for name in names], target)
+    assert {p.name: p.read_text() for p in target.iterdir()} == {n: f"Inhalt von {n}" for n in names}
+
+
+def test_listing_survives_a_briefly_locked_cli_database(remote, monkeypatch):
+    monkeypatch.setattr(proton, "BUSY_SLEEP", 0.0)
+    remote.put("/my-files/a", "1")
+    remote.patch(busy={"list": 2})
+    assert [n["name"]["value"] for n in ProtonClient().nodes("/my-files")] == ["a"]
+    remote.patch(busy={"list": 99})
+    with pytest.raises(ProtonError, match="SQLITE_BUSY"):
+        ProtonClient().nodes("/my-files")

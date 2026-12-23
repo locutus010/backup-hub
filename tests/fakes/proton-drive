@@ -69,6 +69,10 @@ def main():
 
     if not state.get("logged_in", True):
         die("You need to login first")
+    if state.get("busy", {}).get(cmd, 0) > 0:
+        state["busy"][cmd] -= 1
+        save()
+        die("SQLiteError: database is locked\n code: 'SQLITE_BUSY_RECOVERY'")
     if state.get("fail", {}).get(cmd, 0) > 0:
         state["fail"][cmd] -= 1
         save()
@@ -131,7 +135,8 @@ def main():
         *sources, dest = pos
         for src in sources:
             need(src, files)
-            (Path(dest) / src.rsplit("/", 1)[1]).write_text(files[src][-1])
+            # Wie das Original: diese Zeichen werden auf der Platte zu _
+            (Path(dest) / re.sub(r'["\\:?<>|*]', "_", src.rsplit("/", 1)[1])).write_text(files[src][-1])
         print(json.dumps({"transferredItems": len(sources), "skippedItems": 0, "failedItems": 0, "failures": []}))
     elif cmd == "move":
         *sources, parent = pos

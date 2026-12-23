@@ -496,6 +496,6 @@ def test_work_dir_must_not_be_a_symlink(env, tmp_path):
 
 def test_pattern_characters_and_umlauts_travel(env, remote):
     env.write("Größe [1]/ä* b?.txt", "x")
-    remote.put(f"{C}/Wolke {{1}}/-ü [2].txt", "y")
+    remote.put(f"{C}/Wolke {{1}}/-ü [2] *?.txt", "y")
     assert counts(env.run()) == (1, 1, 0, 0, 0, 0)
     env.settled()

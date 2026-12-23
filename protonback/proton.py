@@ -5,12 +5,17 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 QUERY_TIMEOUT = 300
 TRANSFER_TIMEOUT = 24 * 3600
 TRASH_BATCH = 50
+BUSY_TRIES = 4
+BUSY_SLEEP = 0.5
+RENAMED = re.compile(r'["\\:?<>|*\x00-\x1f]')  # macht die CLI beim Download zu _
 AUTH_HINTS = ("need to login", "not logged in", "unauthorized", "session expired")
 
 
@@ -81,6 +86,12 @@ class ProtonClient:
 
     def _run(self, *args: str, timeout: int = QUERY_TIMEOUT) -> str:
         proc = self._exec(*args, timeout=timeout)
+        for _ in range(BUSY_TRIES - 1):
+            # Parallele Aufrufe sperren kurz die Datenbank der CLI. Auflisten lässt sich gefahrlos wiederholen.
+            if proc.returncode == 0 or args[1] != "list" or "SQLITE_BUSY" not in proc.stderr:
+                break
+            time.sleep(BUSY_SLEEP)
+            proc = self._exec(*args, timeout=timeout)
         if proc.returncode != 0:
             raise _error((proc.stderr or proc.stdout).strip() or f"proton-drive Exit-Code {proc.returncode}")
         return proc.stdout
@@ -174,7 +185,18 @@ class ProtonClient:
                   remote_path, str(local_dir), timeout=TRANSFER_TIMEOUT)
 
     def download_many(self, remote_paths: list[str], local_dir: Path) -> None:
-        """Lädt Dateien in einen leeren Ordner. Der Aufrufer prüft den Inhalt."""
+        """Lädt Dateien unter ihrem Cloud-Namen in einen leeren Ordner. Der Aufrufer prüft den Inhalt."""
+        plain = [p for p in remote_paths if not RENAMED.search(p.rsplit("/", 1)[1])]
+        if plain:
+            self._download(plain, local_dir)
+        for path in remote_paths:
+            if path not in plain:  # einzeln, denn „a?" und „a*" hießen lokal beide „a_"
+                with tempfile.TemporaryDirectory(dir=local_dir) as tmp:
+                    self._download([path], Path(tmp))
+                    for file in Path(tmp).iterdir():
+                        file.rename(local_dir / path.rsplit("/", 1)[1])
+
+    def _download(self, remote_paths: list[str], local_dir: Path) -> None:
         self._run("filesystem", "download", "-j", "-f", "remove", "-d", "merge",
                   *remote_paths, str(local_dir), timeout=TRANSFER_TIMEOUT)
 
