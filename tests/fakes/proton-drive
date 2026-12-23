@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Fake der proton-drive CLI 0.9.0. Remote-Zustand als JSON in $FAKE_REMOTE.
+
+{"logged_in": true,
+ "fail": {"upload": 1},                       # die nächsten n Aufrufe schlagen fehl
+ "folders": ["/my-files"],
+ "files": {"/my-files/a.txt": ["alt", "neu"]}}  # Inhalt je Version, letzte = aktuell
+
+Bewusst streng wie das Original: Zielordner müssen existieren, ein Upload ohne
+Konfliktstrategie und ein Verschieben auf einen belegten Namen schlagen fehl.
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+STATE = Path(os.environ["FAKE_REMOTE"])
+
+
+def die(msg):
+    print(msg, file=sys.stderr)
+    raise SystemExit(1)
+
+
+def main():
+    state = json.loads(STATE.read_text())
+    folders, files = state["folders"], state["files"]
+    group, cmd, *rest = sys.argv[1:]
+    opts, pos = {}, []
+    while rest:
+        arg = rest.pop(0)
+        if arg in ("-f", "-d"):
+            opts[arg] = rest.pop(0)
+        elif arg == "-j":
+            opts[arg] = True
+        elif arg.startswith("-"):
+            die(f"Unknown option: {arg}")
+        else:
+            pos.append(arg)
+
+    def save():
+        STATE.write_text(json.dumps(state))
+
+    def need(path, *kinds):
+        if not any(path in kind for kind in kinds):
+            die(f"Node not found: {path.rsplit('/', 1)[1]}")
+
+    def node(path):
+        name = {"ok": True, "value": path.rsplit("/", 1)[1]}
+        if path in folders:
+            return {"uid": path, "name": name, "type": "folder", "folder": {}}
+        return {"uid": path, "name": name, "type": "file",
+                "activeRevision": {"claimedSize": len(files[path][-1].encode())}}
+
+    if not state.get("logged_in", True):
+        die("You need to login first")
+    if state.get("fail", {}).get(cmd, 0) > 0:
+        state["fail"][cmd] -= 1
+        save()
+        die(f"{cmd} failed (simulated)")
+    if group != "filesystem":
+        die(f"Usage: unknown {group}")
+
+    if cmd == "list":
+        base = pos[0].rstrip("/")
+        if base:
+            need(base, folders)
+        print(json.dumps([node(p) for p in sorted([*folders, *files])
+                          if p.rsplit("/", 1)[0] == base]))
+    elif cmd == "info":
+        need(pos[0], folders, files)
+        print(json.dumps(node(pos[0])))
+    elif cmd == "size":
+        need(pos[0], folders)
+        print(json.dumps({"size": sum(len(v.encode()) for p, vs in files.items()
+                                      if p.startswith(pos[0] + "/") for v in vs),
+                          "numberOfDescendants": 0}))
+    elif cmd == "create-folder":
+        need(pos[0], folders)
+        path = f"{pos[0]}/{pos[1]}"
+        if path in folders or path in files:
+            die("A file or folder with that name already exists")
+        folders.append(path)
+        save()
+    elif cmd == "upload":
+        *sources, parent = pos
+        need(parent, folders)
+        if opts.get("-f") != "create-new-revision" or opts.get("-d") != "merge":
+            die("Interactive prompt: conflict strategy missing")
+        for src in sources:
+            content = Path(src).read_text()
+            versions = files.setdefault(f"{parent}/{Path(src).name}", [])
+            if not versions or versions[-1] != content:
+                versions.append(content)
+        save()
+    elif cmd == "download":
+        *sources, dest = pos
+        for src in sources:
+            need(src, files)
+            (Path(dest) / src.rsplit("/", 1)[1]).write_text(files[src][-1])
+    elif cmd == "move":
+        *sources, parent = pos
+        for src in sources:
+            need(src, files)
+        need(parent, folders)
+        for src in sources:
+            target = f"{parent}/{src.rsplit('/', 1)[1]}"
+            if target in files:
+                die("A file or folder with that name already exists")
+            files[target] = files.pop(src)
+        save()
+    elif cmd == "trash":
+        need(pos[0], folders, files)
+        inside = lambda p: p == pos[0] or p.startswith(pos[0] + "/")
+        state["folders"] = [p for p in folders if not inside(p)]
+        state["files"] = {p: v for p, v in files.items() if not inside(p)}
+        save()
+    else:
+        die(f"Usage: unknown {cmd}")
+
+
+main()

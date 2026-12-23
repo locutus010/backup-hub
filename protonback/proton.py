@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+QUERY_TIMEOUT = 300
+TRANSFER_TIMEOUT = 24 * 3600
+AUTH_HINTS = ("need to login", "not logged in", "unauthorized", "session expired")
+
+
+class ProtonError(Exception):
+    pass
+
+
+class AuthError(ProtonError):
+    pass
+
+
+class NotFoundError(ProtonError):
+    pass
+
+
+@dataclass
+class RemoteEntry:
+    name: str
+    path: str
+    is_dir: bool
+    size: int = 0
+
+
+def default_binary() -> str:
+    env = os.environ.get("PROTON_DRIVE_CLI")
+    if env:
+        return env
+    found = shutil.which("proton-drive")
+    return found or str(Path.home() / ".local" / "bin" / "proton-drive")
+
+
+class ProtonClient:
+    def __init__(self, binary: str | None = None):
+        self.binary = binary or default_binary()
+        self._known_folders: set[str] = set()
+
+    def _run(self, *args: str, timeout: int = QUERY_TIMEOUT) -> str:
+        try:
+            proc = subprocess.run([self.binary, *args], capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, timeout=timeout)
+        except OSError as exc:
+            raise ProtonError(f"proton-drive nicht ausführbar ({self.binary}): {exc}")
+        except subprocess.TimeoutExpired:
+            raise ProtonError(f"Zeitüberschreitung bei: {' '.join(args[:2])}")
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout).strip()
+            low = err.lower()
+            if any(h in low for h in AUTH_HINTS):
+                raise AuthError(err)
+            if "node not found" in low:
+                raise NotFoundError(err)
+            raise ProtonError(err or f"proton-drive Exit-Code {proc.returncode}")
+        return proc.stdout
+
+    def _json(self, *args: str):
+        out = self._run(*args)
+        try:
+            return json.loads(out)
+        except json.JSONDecodeError:
+            raise ProtonError(f"Unerwartete Ausgabe von proton-drive: {out[:200]}")
+
+    def check_session(self) -> bool:
+        try:
+            self._run("filesystem", "list", "-j", "/")
+        except AuthError:
+            return False
+        return True
+
+    def list(self, remote_path: str) -> list[RemoteEntry]:
+        base = remote_path.rstrip("/")
+        result = []
+        for node in self._json("filesystem", "list", "-j", remote_path):
+            name = node.get("name", {})
+            if not name.get("ok"):
+                continue
+            value = name["value"]
+            size = (node.get("activeRevision") or {}).get("claimedSize") or 0
+            result.append(RemoteEntry(value, f"{base}/" + value.replace("/", "\\/"),
+                                      node.get("type") == "folder", int(size)))
+        return result
+
+    def exists(self, remote_path: str) -> bool:
+        try:
+            self._run("filesystem", "info", "-j", remote_path)
+        except NotFoundError:
+            return False
+        return True
+
+    def ensure_folder(self, remote_path: str) -> None:
+        parts = remote_path.strip("/").split("/")
+        for i in range(2, len(parts) + 1):
+            path = "/" + "/".join(parts[:i])
+            if path in self._known_folders:
+                continue
+            if not self.exists(path):
+                self._run("filesystem", "create-folder", "/" + "/".join(parts[:i - 1]), parts[i - 1])
+            self._known_folders.add(path)
+
+    def upload(self, local: Path, remote_dir: str) -> None:
+        self._run("filesystem", "upload", "-f", "create-new-revision", "-d", "merge",
+                  str(local), remote_dir, timeout=TRANSFER_TIMEOUT)
+
+    def download(self, remote_path: str, local_dir: Path) -> None:
+        self._run("filesystem", "download", "-f", "rename", "-d", "merge",
+                  remote_path, str(local_dir), timeout=TRANSFER_TIMEOUT)
+
+    def move(self, remote_path: str, remote_dir: str) -> None:
+        self._run("filesystem", "move", remote_path, remote_dir)
+
+    def trash(self, remote_path: str) -> None:
+        self._run("filesystem", "trash", remote_path)
+
+    def folder_size(self, remote_path: str) -> int:
+        return int(self._json("filesystem", "size", "-j", remote_path)["size"])
