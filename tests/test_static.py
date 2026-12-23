@@ -1,0 +1,51 @@
+"""Prüft die Dateien der Oberfläche, ohne Browser."""
+import re
+import subprocess
+import zipfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parent.parent
+STATIC = ROOT / "protonback" / "web" / "static"
+SCRIPTS = sorted(STATIC.glob("*.js"))
+
+
+def text(name):
+    return (STATIC / name).read_text()
+
+
+def test_page_uses_no_external_addresses():
+    for path in [*SCRIPTS, STATIC / "index.html", STATIC / "app.css"]:
+        found = set(re.findall(r"(?:https?:)?//[\w.-]+\.\w+[^\s\"'`)]*", path.read_text()))
+        assert found <= {"http://www.w3.org/2000/svg"}, path.name
+
+
+def test_page_has_no_inline_script_or_style():
+    page = text("index.html")
+    assert re.findall(r"<script(?![^>]*\ssrc=)", page) == [] and "<style" not in page
+    assert not re.search(r"\s(style|on\w+)=", page)
+    for path in SCRIPTS:
+        assert not re.search(r"""setAttribute\(\s*["'](style|on)|cssText""", path.read_text()), path.name
+
+
+@pytest.mark.parametrize("path", SCRIPTS, ids=lambda p: p.name)
+def test_script_never_builds_html_from_text(path):
+    assert not re.search(r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|srcdoc",
+                         path.read_text())
+
+
+def test_every_referenced_file_exists():
+    page = text("index.html")
+    names = set(re.findall(r'(?:src|href)="/([^"#]+)"', page))
+    names |= {n for p in SCRIPTS for n in re.findall(r'from "\./([^"]+)"', p.read_text())}
+    names |= set(re.findall(r"url\(/([^)]+)\)", text("app.css")))
+    assert {"app.js", "app.css", "schibsted-grotesk.woff2"} <= names
+    assert all((STATIC / n).is_file() for n in names)
+
+
+def test_static_files_are_packaged(tmp_path):
+    subprocess.run(["uv", "build", "--wheel", "--offline", "-o", str(tmp_path)], cwd=ROOT, check=True, capture_output=True)
+    [wheel] = tmp_path.glob("*.whl")
+    packed = {n.rsplit("/", 1)[1] for n in zipfile.ZipFile(wheel).namelist() if "/web/static/" in n}
+    assert packed == {p.name for p in STATIC.iterdir()}
