@@ -73,3 +73,21 @@ def test_bad_config_is_explained(capsys, text, message):
 def test_without_command_shows_help(capsys):
     assert cli.main([]) == 2
     assert "run" in capsys.readouterr().out
+
+
+def test_timer_installs_schedule_from_config(source, monkeypatch, capsys):
+    installed = []
+    monkeypatch.setattr(cli.scheduler, "install", installed.append)
+    monkeypatch.setattr(cli.scheduler, "next_run", lambda: "morgen")
+    assert cli.main(["timer"]) == 0
+    assert installed == ["*-*-* 03:00:00"]
+    assert "morgen" in capsys.readouterr().out
+
+
+def test_timer_explains_invalid_schedule(source, monkeypatch, capsys):
+    def reject(schedule):
+        raise ValueError(f"Ungültiger Zeitplan: {schedule}")
+
+    monkeypatch.setattr(cli.scheduler, "install", reject)
+    assert cli.main(["timer"]) == 1
+    assert "Ungültiger Zeitplan" in capsys.readouterr().err

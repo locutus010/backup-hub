@@ -4,7 +4,7 @@ import argparse
 import subprocess
 import sys
 
-from protonback import config
+from protonback import config, scheduler
 from protonback.db import AlreadyRunning, Database
 from protonback.proton import ProtonClient
 from protonback.runner import execute_run
@@ -14,6 +14,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="protonback", description="NAS-Backup nach Proton Drive")
     sub = parser.add_subparsers(dest="command")
     sub.add_parser("run", help="Backup jetzt ausführen")
+    sub.add_parser("timer", help="Zeitplan aus der Konfiguration als systemd-Timer einrichten")
     args = parser.parse_args(argv)
     if args.command is None:
         parser.print_help()
@@ -25,12 +26,23 @@ def main(argv: list[str] | None = None) -> int:
         return _fail(f"Konfiguration ungültig ({config.config_path()}): {exc}")
     if not cfg.sources:
         return _fail(f"Keine Quellen konfiguriert: {config.config_path()}")
-    return run_command(cfg)
+    return timer_command(cfg) if args.command == "timer" else run_command(cfg)
 
 
 def _fail(message: str) -> int:
     print(message, file=sys.stderr)
     return 1
+
+
+def timer_command(cfg: config.Config) -> int:
+    try:
+        scheduler.install(cfg.schedule)
+    except ValueError as exc:
+        return _fail(str(exc))
+    except (OSError, subprocess.CalledProcessError) as exc:
+        return _fail(f"Timer konnte nicht eingerichtet werden: {getattr(exc, 'stderr', None) or exc}")
+    print(f"Timer aktiv, nächster Lauf: {scheduler.next_run()}")
+    return 0
 
 
 def run_command(cfg: config.Config) -> int:
