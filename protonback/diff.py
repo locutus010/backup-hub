@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 from dataclasses import dataclass, field
@@ -62,5 +63,10 @@ def compute_diff(
 ARCHIVE_FORMAT = "%Y-%m-%d_%H-%M-%S"
 
 
-def archive_dir(archive_root: str, moment: datetime) -> str:
-    return f"{archive_root.rstrip('/')}/{moment.strftime(ARCHIVE_FORMAT)}"
+def archive_dir(archive_root: str, job_folder: str, moment: datetime) -> str:
+    return f"{archive_root.rstrip('/')}/{job_folder.strip('/')}/{moment.strftime(ARCHIVE_FORMAT)}"
+
+
+def file_sha1(path: Path) -> str:
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha1").hexdigest()

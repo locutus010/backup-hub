@@ -14,7 +14,6 @@ def test_defaults_when_no_file_exists():
     cfg = config.load()
     assert cfg.remote_root == "/my-files/backup/nas"
     assert cfg.archive_root == "/my-files/backup/archive"
-    assert cfg.archive_keep_days == 90
     assert cfg.sources == []
 
 
@@ -22,7 +21,6 @@ def test_save_and_load_roundtrip():
     cfg = Config(
         remote_root="/my-files/b/nas",
         archive_root="/my-files/b/archiv",
-        archive_keep_days=30,
         schedule="*-*-* 02:00:00",
         sources=[Source("fotos", "/mnt/nas/fotos", "fotos", require_mount=False)],
     )
@@ -53,7 +51,6 @@ def test_env_override_wins():
 
 @pytest.mark.parametrize("cfg, text", [
     (Config(remote_root="/backup/nas"), "unter /my-files/"),
-    (Config(archive_keep_days=-1), "negativ"),
     (Config(sources=[Source("a", "/x", "fotos"), Source("b", "/y", "fotos/2026")]), "überschneiden"),
     (Config(remote_root="/my-files/b", archive_root="/my-files/b/fotos/archiv",
             sources=[Source("a", "/x", "fotos")]), "überschneiden"),

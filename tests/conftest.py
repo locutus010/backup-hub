@@ -51,6 +51,7 @@ class Remote:
 def isolated_env(tmp_path, monkeypatch):
     for name in ("CONFIG", "STATE", "SYSTEMD"):
         monkeypatch.setenv(f"PROTONBACK_{name}_DIR", str(tmp_path / name.lower()))
+    monkeypatch.delenv("PROTONBACK_NAS_ROOT", raising=False)
     monkeypatch.setenv("PROTON_DRIVE_CLI", FAKE)
 
 

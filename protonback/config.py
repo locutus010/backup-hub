@@ -76,7 +76,6 @@ class Config:
     # Reale Proton-Drive-Wurzel ist /my-files (siehe docs/proton-cli-findings.md)
     remote_root: str = "/my-files/backup/nas"
     archive_root: str = "/my-files/backup/archive"
-    archive_keep_days: int = 90
     schedule: str = "*-*-* 03:00:00"
     sources: list[Source] = field(default_factory=list)
     sync_schedule: str = "hourly"
@@ -104,11 +103,10 @@ def load(path: Path | None = None) -> Config:
         return Config()
     data = tomllib.loads(path.read_text())
     general = data.get("general", {})
-    keep_days = int(general.get("archive_keep_days", Config.archive_keep_days))
+    keep_days = int(general.get("archive_keep_days", Source.keep_days))  # früher für alle gemeinsam
     return Config(
         remote_root=general.get("remote_root", Config.remote_root),
         archive_root=general.get("archive_root", Config.archive_root),
-        archive_keep_days=keep_days,
         schedule=general.get("schedule", Config.schedule),
         sources=[Source(**({"keep_days": keep_days} | s)) for s in data.get("sources", [])],
         sync_schedule=general.get("sync_schedule", Config.sync_schedule),
@@ -126,8 +124,6 @@ def validate(cfg: Config) -> None:
     for root in (cfg.remote_root, cfg.archive_root):
         if not root.startswith("/my-files/"):
             raise ValueError(f"Cloud-Pfad muss unter /my-files/ liegen: {root}")
-    if cfg.archive_keep_days < 0:
-        raise ValueError("Archiv-Aufbewahrung darf nicht negativ sein.")
     targets = [f"{cfg.remote_root.rstrip('/')}/{s.remote_path.strip('/')}/" for s in cfg.sources]
     targets.append(cfg.archive_root.rstrip("/") + "/")
     for job in cfg.jobs:
@@ -169,7 +165,6 @@ def save(cfg: Config, path: Path | None = None) -> None:
         "general": {
             "remote_root": cfg.remote_root,
             "archive_root": cfg.archive_root,
-            "archive_keep_days": cfg.archive_keep_days,
             "schedule": cfg.schedule,
             "sync_schedule": cfg.sync_schedule,
         },

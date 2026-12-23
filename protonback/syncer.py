@@ -1,7 +1,6 @@
 """Sync in beide Richtungen: erst alles planen und prüfen, dann ausführen."""
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import shutil
@@ -15,7 +14,7 @@ from typing import Callable
 from protonback import engine
 from protonback.config import Config, SyncPair
 from protonback.db import Database, SyncState
-from protonback.diff import ARCHIVE_FORMAT, WORK_DIR, FileStat
+from protonback.diff import ARCHIVE_FORMAT, WORK_DIR, FileStat, file_sha1
 from protonback.engine import Progress
 from protonback.proton import NotFoundError, ProtonClient, ProtonError
 from protonback.reconcile import Action, Base, decide
@@ -46,11 +45,6 @@ class _Stop(Exception):
 
 def pair_key(pair: SyncPair) -> str:
     return f"{os.path.normpath(pair.local_path)}|{pair.remote_path.rstrip('/')}"
-
-
-def file_sha1(path: Path) -> str:
-    with path.open("rb") as fh:
-        return hashlib.file_digest(fh, "sha1").hexdigest()
 
 
 def _device(path: Path) -> int:

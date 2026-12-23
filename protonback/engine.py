@@ -3,14 +3,14 @@ from __future__ import annotations
 import logging
 import os
 import time
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
 from protonback.config import Config, Source
 from protonback.db import Database
-from protonback.diff import ARCHIVE_FORMAT, FileStat, archive_dir, compute_diff, scan_source
+from protonback.diff import ARCHIVE_FORMAT, FileStat, archive_dir, compute_diff, file_sha1, scan_source
 from protonback.proton import (AuthError, NotFoundError, ProtonClient, ProtonError, UnsupportedNameError,
                                literal_path)
 
@@ -35,13 +35,31 @@ class RunResult:
     changed: int = 0
     deleted: int = 0
     failed: int = 0
+    planned: list[tuple[str, str]] = field(default_factory=list)  # nur beim Probelauf: (Aktion, Pfad)
+
+
+class Cancelled(Exception):
+    """Wirft on_progress, um den Lauf vor dem nächsten Schritt anzuhalten."""
+
+
+def is_mounted(path: str) -> bool:
+    root = os.environ.get("PROTONBACK_NAS_ROOT")
+    if not root:
+        return os.path.ismount(path)
+    # Im Container ist oft nur ein Ordner darüber eingebunden, etwa die ganze Freigabe.
+    root, path = os.path.normpath(root), os.path.normpath(path)
+    while path == root or path.startswith(root + "/"):
+        if os.path.ismount(path):
+            return True
+        path = os.path.dirname(path)
+    return False
 
 
 def _check_sources(cfg: Config) -> str | None:
     for src in cfg.sources:
         if not os.path.isdir(src.local_path):
             return f"Quelle fehlt: {src.local_path}"
-        if src.require_mount and not os.path.ismount(src.local_path):
+        if src.require_mount and not is_mounted(src.local_path):
             return f"Mount fehlt: {src.local_path}"
     return None
 
@@ -115,13 +133,12 @@ def _groups(uploads: list[_Upload]) -> list[list[_Upload]]:
 
 def run_backup(cfg: Config, db: Database, client: ProtonClient, log: logging.Logger,
                on_progress: Callable[[Progress], None] | None = None,
-               now: datetime | None = None) -> RunResult:
-    now = now or datetime.now()
+               now: datetime | None = None, *, dry_run: bool = False) -> RunResult:
     problem = _preflight(cfg, client)
     if problem:
         return RunResult("failed", problem)
 
-    deletions: list[tuple[Source, str]] = []
+    deletions: list[_Gone] = []
     uploads: list[_Upload] = []
     for src in cfg.sources:
         try:
@@ -132,80 +149,242 @@ def run_backup(cfg: Config, db: Database, client: ProtonClient, log: logging.Log
         if indexed and not local:
             return RunResult("failed", f"Quelle ist leer, Abbruch zur Sicherheit: {src.local_path}")
         d = compute_diff(local, indexed)
-        deletions += [(src, rp) for rp in d.deleted]
+        deletions += [_Gone(src, rp, indexed[rp].size) for rp in d.deleted]
         uploads += [_Upload(src, "new", rp, local[rp]) for rp in d.new]
         uploads += [_Upload(src, "changed", rp, local[rp]) for rp in d.changed]
     problem = _check_sources(cfg)
     if problem:
         return RunResult("failed", problem)
 
-    result = RunResult()
-    total, done = len(deletions) + len(uploads), 0
-    archive_root = archive_dir(cfg.archive_root, now)
-    log.info("Lauf startet: %d Aufgabe(n)", total)
+    if dry_run:
+        words = {"new": "hochladen", "changed": "neue Version"}
+        planned = [("ins Archiv", g.relpath) for g in deletions] + [(words[u.kind], u.relpath) for u in uploads]
+        return RunResult(message=f"Probelauf: {len(planned)} Aktion(en), nichts geändert.",
+                         planned=[(action, _printable(rp)) for action, rp in planned])
+    return _Run(cfg, db, client, log, on_progress, now or datetime.now()).execute(deletions, uploads)
 
-    def progress(current: str) -> None:
-        if on_progress:
-            on_progress(Progress(total, done, _printable(current)))
 
-    def failed(target: str, exc: ProtonError) -> bool:
-        """Zählt den Fehler. True, wenn der ganze Lauf enden muss."""
-        log.error("Fehlgeschlagen: %s (%s)", target, exc)
-        result.failed += 1
-        # Liegt es an Netz, Anmeldung oder NAS, würden auch alle weiteren Dateien scheitern.
-        problem = _preflight(cfg, client)
-        if problem:
-            result.status, result.message = "failed", problem
-        return problem is not None
+@dataclass
+class _Gone:
+    src: Source
+    relpath: str
+    size: int
 
-    def uploaded(up: _Upload) -> None:
-        db.upsert_file(index_key(cfg, up.src), up.relpath, up.stat)
-        setattr(result, up.kind, getattr(result, up.kind) + 1)
-        log.info("Hochgeladen (%s): %s", up.kind, remote_path(cfg.remote_root, up.src, up.relpath))
 
-    for src, rp in deletions:
-        progress(f"{src.name}/{rp}")
-        target = remote_path(cfg.remote_root, src, rp)
+@dataclass
+class _Old:
+    """Alte Fassung, die schon im Archiv liegt, aber erst nach gelungenem Upload als Version gilt."""
+
+    saved_at: str
+    size: int
+    archive_path: str
+
+
+class _Stop(Exception):
+    """Der ganze Lauf endet; Status und Meldung stehen im Ergebnis."""
+
+
+class _Run:
+    def __init__(self, cfg: Config, db: Database, client: ProtonClient, log: logging.Logger,
+                 on_progress: Callable[[Progress], None] | None, now: datetime):
+        self.cfg, self.db, self.client, self.log, self.now = cfg, db, client, log, now
+        self.on_progress = on_progress
+        self.result = RunResult()
+        self.total = self.done = 0
+        self.old: dict[tuple[str, str], _Old] = {}
+        self.present: dict[str, dict[str, dict]] = {}  # Cloud-Ordner -> Name -> Datei
+        self.roots: dict[str, bool] = {}  # gibt es den Cloud-Ordner des Jobs schon?
+
+    def execute(self, deletions: list[_Gone], uploads: list[_Upload]) -> RunResult:
+        self.total = len(deletions) + len(uploads)
+        self.log.info("Lauf startet: %d Aufgabe(n)", self.total)
         try:
-            _archive(client, target, remote_path(archive_root, src, rp).rsplit("/", 1)[0], log)
-            db.remove_file(index_key(cfg, src), rp)
-            result.deleted += 1
-            log.info("Archiviert: %s", target)
+            for gone in deletions:
+                self.progress(f"{gone.src.name}/{gone.relpath}")
+                self._delete(gone)
+                self.done += 1
+            for group in _groups(self._uploadable(uploads)):
+                more = f" und {len(group) - 1} weitere" if len(group) > 1 else ""
+                self.progress(f"{group[0].src.name}/{group[0].relpath}{more}")
+                self._upload(group)
+                self.done += len(group)
+            self.progress("")
+        except Cancelled:
+            self.result.status, self.result.message = "stopped", "Angehalten."
+            return self.result
+        except _Stop:
+            return self.result
+        for src in self.cfg.sources:
+            self._cleanup(src)
+        if self.result.failed:
+            self.result.status = "ok_with_errors"
+            self.result.message = (f"{self.result.failed} Datei(en) fehlgeschlagen — "
+                                   "nächster Lauf versucht es erneut.")
+        return self.result
+
+    def progress(self, current: str) -> None:
+        if self.on_progress:
+            self.on_progress(Progress(self.total, self.done, _printable(current)))
+
+    def fail(self, target: str, reason: object) -> None:
+        self.log.error("Fehlgeschlagen: %s (%s)", target, reason)
+        self.result.failed += 1
+        # Liegt es an Netz, Anmeldung oder NAS, würden auch alle weiteren Dateien scheitern.
+        problem = _preflight(self.cfg, self.client)
+        if problem:
+            self.result.status, self.result.message = "failed", problem
+            raise _Stop
+
+    def _target(self, src: Source, relpath: str) -> str:
+        return remote_path(self.cfg.remote_root, src, relpath)
+
+    def _archive_path(self, src: Source, relpath: str) -> str:
+        return f"{archive_dir(self.cfg.archive_root, src.remote_path, self.now)}/{relpath}"
+
+    def _add_version(self, src: Source, relpath: str, kind: str, old: _Old) -> None:
+        self.db.add_version(src.id, relpath, saved_at=old.saved_at, size=old.size, kind=kind,
+                            replaced_at=self.now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+                            archive_path=old.archive_path)
+
+    # --- Gelöschtes
+
+    def _delete(self, gone: _Gone) -> None:
+        target, archived = self._target(gone.src, gone.relpath), self._archive_path(gone.src, gone.relpath)
+        key = index_key(self.cfg, gone.src)
+        try:
+            moved = _archive(self.client, target, archived.rsplit("/", 1)[0], self.log)
         except ProtonError as exc:
-            if failed(target, exc):
-                return result
-        done += 1
+            return self.fail(target, exc)
+        if moved:
+            old = _Old(self.db.uploaded_at(key, gone.relpath) or "", gone.size, archived)
+            self._add_version(gone.src, gone.relpath, "deleted", old)
+        self.db.remove_file(key, gone.relpath)
+        self.result.deleted += 1
+        self.log.info("Archiviert: %s", target)
 
-    possible = []
-    for up in uploads:
-        reason = _name_problem(up)
-        if reason:
-            log.error("Übersprungen: %s (%s)", _printable(up.relpath), _printable(reason))
-            result.failed += 1
-            done += 1
-        else:
-            possible.append(up)
+    # --- Neues und Geändertes
 
-    for group in _groups(possible):
-        first = group[0]
-        more = f" und {len(group) - 1} weitere" if len(group) > 1 else ""
-        progress(f"{first.src.name}/{first.relpath}{more}")
-        remote_dir = remote_path(cfg.remote_root, first.src, first.relpath).rsplit("/", 1)[0]
-        for up in _upload_group(client, group, remote_dir, uploaded, log):
+    def _uploadable(self, uploads: list[_Upload]) -> list[_Upload]:
+        possible = []
+        for up in uploads:
+            reason = _name_problem(up)
+            if reason:
+                self.log.error("Übersprungen: %s (%s)", _printable(up.relpath), _printable(reason))
+                self.result.failed += 1
+                self.done += 1
+            else:
+                possible.append(up)
+        return possible
+
+    def _uploaded(self, up: _Upload) -> None:
+        old = self.old.pop((up.src.id, up.relpath), None)
+        if old:
+            self._add_version(up.src, up.relpath, "changed", old)
+        self.db.upsert_file(index_key(self.cfg, up.src), up.relpath, up.stat)
+        setattr(self.result, up.kind, getattr(self.result, up.kind) + 1)
+        self.log.info("Hochgeladen (%s): %s", up.kind, self._target(up.src, up.relpath))
+
+    def _upload(self, group: list[_Upload]) -> None:
+        remote_dir = self._target(group[0].src, group[0].relpath).rsplit("/", 1)[0]
+        group = self._keep_old(group, remote_dir)
+        if not group:
+            return
+        for up in _upload_group(self.client, group, remote_dir, self._uploaded, self.log):
             try:
-                _upload(client, up.local, remote_dir, log)
-                uploaded(up)
+                _upload(self.client, up.local, remote_dir, self.log)
+                self._uploaded(up)
             except ProtonError as exc:
-                if failed(remote_path(cfg.remote_root, up.src, up.relpath), exc):
-                    return result
-        done += len(group)
-    progress("")
+                self.fail(self._target(up.src, up.relpath), exc)
 
-    _cleanup_archive(cfg, client, now, log)
-    if result.failed:
-        result.status = "ok_with_errors"
-        result.message = f"{result.failed} Datei(en) fehlgeschlagen — nächster Lauf versucht es erneut."
-    return result
+    def _in_cloud(self, src: Source, remote_dir: str) -> dict[str, dict]:
+        """Vorhandene Dateien des Ordners. Beim Erstupload gibt es nichts aufzulisten."""
+        root = index_key(self.cfg, src)
+        if root not in self.roots:
+            self.roots[root] = self.client.exists(root)
+        if self.roots[root] and remote_dir not in self.present:
+            found: dict[str, dict] = {}
+
+            def step() -> None:
+                found.update({n["name"]["value"]: n for n in self.client.nodes(remote_dir)
+                              if n.get("type") == "file" and n.get("name", {}).get("ok")})
+
+            try:
+                _retry(step, self.log, remote_dir)
+            except NotFoundError:
+                pass
+            self.present[remote_dir] = found
+        return self.present.get(remote_dir, {})
+
+    def _keep_old(self, group: list[_Upload], remote_dir: str) -> list[_Upload]:
+        """Kopiert alte Fassungen ins Archiv. Liefert, was danach hochgeladen werden darf."""
+        try:
+            present = self._in_cloud(group[0].src, remote_dir)
+        except ProtonError as exc:
+            for up in group:
+                self.fail(self._target(up.src, up.relpath), exc)
+            return []
+        ready, replaced = [], {}
+        for up in group:
+            node = present.get(up.local.name)
+            try:
+                if node and _same_content(up, node):
+                    self.db.upsert_file(index_key(self.cfg, up.src), up.relpath, up.stat)
+                    self.log.info("Unverändert in der Cloud: %s", self._target(up.src, up.relpath))
+                elif node:
+                    replaced[node["uid"]] = up
+                else:
+                    ready.append(up)
+            except OSError as exc:
+                self.fail(self._target(up.src, up.relpath), exc)
+        if not replaced:
+            return ready
+
+        archive = self._archive_path(group[0].src, group[0].relpath).rsplit("/", 1)[0]
+        paths = {uid: f"{remote_dir}/{up.local.name}" for uid, up in replaced.items()}
+        try:
+            self.client.ensure_folder(archive)
+            failed = self.client.copy_many(paths, archive)
+        except ProtonError as exc:
+            failed = {uid: str(exc) for uid in replaced}
+        for uid, up in replaced.items():
+            if uid in failed:
+                # Ohne Kopie ginge die alte Fassung verloren.
+                self.fail(paths[uid], f"alte Fassung nicht gesichert: {failed[uid]}")
+                continue
+            revision = present[up.local.name].get("activeRevision") or {}
+            saved_at = self.db.uploaded_at(index_key(self.cfg, up.src), up.relpath)
+            self.old[up.src.id, up.relpath] = _Old(saved_at or revision.get("claimedModificationTime") or "",
+                                                   int(revision.get("claimedSize") or 0), f"{archive}/{up.local.name}")
+            up.kind = "changed"
+            ready.append(up)
+        return ready
+
+    # --- Aufräumen
+
+    def _cleanup(self, src: Source) -> None:
+        if src.keep_days == 0:
+            return
+        cutoff = self.now - timedelta(days=src.keep_days)
+        try:
+            for entry in self.client.list(f"{self.cfg.archive_root.rstrip('/')}/{src.remote_path.strip('/')}"):
+                try:
+                    moment = datetime.strptime(entry.name, ARCHIVE_FORMAT)
+                except ValueError:
+                    continue
+                if entry.is_dir and moment < cutoff:
+                    self.client.trash(entry.path)
+                    self.db.drop_versions(src.id, entry.path)
+                    self.log.info("Alte Versionen in den Papierkorb verschoben: %s", entry.path)
+        except NotFoundError:
+            pass
+        except ProtonError as exc:
+            self.log.warning("Archiv-Aufräumen übersprungen: %s", exc)
+
+
+def _same_content(up: _Upload, node: dict) -> bool:
+    revision = node.get("activeRevision") or {}
+    sha1 = (revision.get("claimedDigests") or {}).get("sha1")
+    return bool(sha1) and revision.get("claimedSize") == up.stat.size and file_sha1(up.local) == sha1
 
 
 def _upload_group(client: ProtonClient, group: list[_Upload], remote_dir: str,
@@ -246,32 +425,15 @@ def _upload(client: ProtonClient, local: Path, remote_dir: str, log: logging.Log
     _retry(step, log, str(local))
 
 
-def _archive(client: ProtonClient, remote_file: str, target_dir: str, log: logging.Logger) -> None:
+def _archive(client: ProtonClient, remote_file: str, target_dir: str, log: logging.Logger) -> bool:
+    """Verschiebt eine Datei ins Archiv. False, wenn es sie in der Cloud nicht mehr gibt."""
     if not client.exists(remote_file):
         log.warning("In der Cloud schon nicht mehr vorhanden: %s", remote_file)
-        return
+        return False
 
     def step() -> None:
         client.ensure_folder(target_dir)
         client.move(remote_file, target_dir)
 
     _retry(step, log, remote_file)
-
-
-def _cleanup_archive(cfg: Config, client: ProtonClient, now: datetime, log: logging.Logger) -> None:
-    if cfg.archive_keep_days == 0:
-        return
-    cutoff = now - timedelta(days=cfg.archive_keep_days)
-    try:
-        for entry in client.list(cfg.archive_root):
-            try:
-                moment = datetime.strptime(entry.name, ARCHIVE_FORMAT)
-            except ValueError:
-                continue
-            if entry.is_dir and moment < cutoff:
-                client.trash(entry.path)
-                log.info("Altes Archiv in den Papierkorb verschoben: %s", entry.path)
-    except NotFoundError:
-        pass
-    except ProtonError as exc:
-        log.warning("Archiv-Aufräumen übersprungen: %s", exc)
+    return True

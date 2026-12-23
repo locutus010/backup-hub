@@ -52,7 +52,7 @@ def test_scan_source_raises_on_unreadable_folder(tmp_path):
 
 def test_archive_dir_contains_time():
     moment = datetime(2026, 12, 23, 3, 0, 5)
-    assert archive_dir("/my-files/archiv/", moment) == "/my-files/archiv/2026-12-23_03-00-05"
+    assert archive_dir("/my-files/archiv/", "/fotos/", moment) == "/my-files/archiv/fotos/2026-12-23_03-00-05"
 
 
 def test_scan_source_skips_work_dir(tmp_path):

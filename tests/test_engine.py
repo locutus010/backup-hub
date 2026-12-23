@@ -1,20 +1,21 @@
 import logging
 import os
 import shutil
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from protonback import engine
 from protonback.config import Config, Source
 from protonback.db import Database
-from protonback.engine import run_backup
+from protonback.engine import Cancelled, run_backup
 from protonback.proton import ProtonClient, ProtonError
 
 LOG = logging.getLogger("test")
 NOW = datetime(2026, 12, 23, 3, 0, 0)
 NAS = "/my-files/backup/nas/docs"
 ARCHIV = "/my-files/backup/archive"
+OLD = f"{ARCHIV}/docs/2026-12-23_03-00-00"
 
 
 class Env:
@@ -26,6 +27,7 @@ class Env:
         self.cfg = Config(sources=[Source("docs", str(self.src), "docs", require_mount=False)])
         self.db = Database(tmp_path / "index.sqlite")
         self.remote = remote
+        self.job = self.cfg.sources[0].id
 
     def run(self, **kwargs):
         return run_backup(self.cfg, self.db, ProtonClient(), LOG, **({"now": NOW} | kwargs))
@@ -70,21 +72,131 @@ def test_renamed_source_does_not_start_over(env):
     assert env.run().new == 0
 
 
-def test_changed_file_becomes_new_version_without_archive(env):
+def test_changed_file_keeps_old_version_in_archive(env):
     env.run()
-    env.change("a.txt", "neu")
+    saved_at = env.db.uploaded_at(NAS, "a.txt")
+    env.change("a.txt", "neuer")
     assert env.run().changed == 1
-    assert env.remote.files[f"{NAS}/a.txt"] == ["hallo", "neu"]
-    assert ARCHIV not in env.remote.folders
+    assert env.remote.files[f"{NAS}/a.txt"] == ["hallo", "neuer"]
+    assert env.remote.files[f"{OLD}/a.txt"] == ["hallo"]
+    [version] = env.db.versions(env.job, "a.txt")
+    assert (version.kind, version.size, version.saved_at) == ("changed", 5, saved_at)
+    assert version.archive_path == f"{OLD}/a.txt"
+    assert version.replaced_at == NOW.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+@pytest.fixture
+def copies(monkeypatch):
+    seen, original = [], ProtonClient.copy_many
+
+    def copy_many(self, items, target):
+        seen.append((sorted(p.rsplit("/", 1)[1] for p in items.values()), target))
+        return original(self, items, target)
+
+    monkeypatch.setattr(ProtonClient, "copy_many", copy_many)
+    return seen
+
+
+def test_changed_files_of_a_folder_are_copied_in_one_call(env, copies):
+    (env.src / "sub/c.txt").write_text("c")
+    env.run()
+    assert copies == []
+    for name in ("sub/b.txt", "sub/c.txt", "a.txt"):
+        env.change(name, "neuer Inhalt")
+    (env.src / "sub/neu.txt").write_text("n")
+    assert env.run().changed == 3
+    assert sorted(copies) == [(["a.txt"], OLD), (["b.txt", "c.txt"], f"{OLD}/sub")]
+
+
+def test_failed_copy_prevents_upload(env):
+    env.run()
+    env.change("a.txt", "neuer")
+    env.remote.patch(refuse_copy=[f"{NAS}/a.txt"])
+    before = env.db.entries(NAS)
+    result = env.run()
+    assert (result.status, result.changed, result.failed) == ("ok_with_errors", 0, 1)
+    assert env.remote.files[f"{NAS}/a.txt"] == ["hallo"] and env.db.entries(NAS) == before
+    env.remote.patch(refuse_copy=[])
+    assert env.run().changed == 1
+
+
+def test_lost_index_neither_copies_nor_uploads_equal_files(env, copies, tmp_path):
+    env.run()
+    env.db = Database(tmp_path / "neu.sqlite")
+    env.change("a.txt", "neuer")
+    result = env.run()
+    assert (result.new, result.changed, result.failed) == (0, 1, 0)
+    assert copies == [(["a.txt"], OLD)]
+    assert set(env.db.entries(NAS)) == {"a.txt", "sub/b.txt"}
+    assert env.db.versions(env.job, "a.txt")[0].saved_at.startswith("20")
+
+
+def test_touched_file_is_not_uploaded(env, copies):
+    env.run()
+    env.change("a.txt", "hallo")
+    result = env.run()
+    assert (result.changed, result.failed, copies) == (0, 0, [])
+    env.remote.patch(broken=[NAS])  # beim nächsten Mal ist nichts mehr zu tun
+    assert env.run().failed == 0
+
+
+def test_failed_upload_records_no_version(env):
+    env.run()
+    env.change("a.txt", "neuer")
+    env.remote.patch(fail={"upload": 99})
+    assert env.run().failed == 1
+    assert env.db.versions(env.job, "a.txt") == []
+
+
+def test_unlistable_folder_prevents_upload(env):
+    env.run()
+    env.change("a.txt", "neuer")
+    env.remote.patch(broken=[NAS])
+    assert (env.run().failed, env.remote.files[f"{NAS}/a.txt"]) == (1, ["hallo"])
+
+
+def test_dry_run_changes_nothing(env):
+    env.run()
+    env.change("a.txt", "neuer")
+    (env.src / "sub/b.txt").unlink()
+    (env.src / "neu.txt").write_text("n")
+    before = env.remote.files, env.remote.folders, env.db.entries(NAS)
+    result = env.run(dry_run=True)
+    assert result.planned == [("ins Archiv", "sub/b.txt"), ("hochladen", "neu.txt"), ("neue Version", "a.txt")]
+    assert (result.status, result.new, result.deleted) == ("ok", 0, 0) and "Probelauf" in result.message
+    assert (env.remote.files, env.remote.folders, env.db.entries(NAS)) == before
+
+
+def test_cancel_keeps_finished_groups(env):
+    def stop(progress):
+        if progress.done == 1:
+            raise Cancelled
+
+    result = env.run(on_progress=stop)
+    assert (result.status, result.message, result.new) == ("stopped", "Angehalten.", 1)
+    assert len(env.db.entries(NAS)) == 1
+    assert env.run().new == 1
+
+
+@pytest.mark.parametrize("path, mounts, expected", [
+    ("/nas/x/y", {"/nas/x"}, True), ("/nas/x", {"/nas"}, True), ("/nas/x/", {"/nas/x"}, True),
+    ("/nas/x/y", {"/", "/anders"}, False), ("/anders", {"/anders"}, False), ("/nas2", {"/nas2"}, False),
+    ("/nas/../anders", {"/anders"}, False),
+])
+def test_is_mounted_accepts_mount_above(monkeypatch, path, mounts, expected):
+    monkeypatch.setenv("PROTONBACK_NAS_ROOT", "/nas/")
+    monkeypatch.setattr(engine.os.path, "ismount", lambda p: p in mounts)
+    assert engine.is_mounted(path) is expected
 
 
 def test_deleted_file_moves_to_archive_with_all_versions(env):
     env.run()
     env.change("sub/b.txt", "neu")
-    env.run()
+    env.run(now=NOW - timedelta(days=1))
     (env.src / "sub" / "b.txt").unlink()
     assert env.run().deleted == 1
-    assert env.remote.files[f"{ARCHIV}/2026-12-23_03-00-00/docs/sub/b.txt"] == ["welt", "neu"]
+    assert [(v.kind, v.size) for v in env.db.versions(env.job, "sub/b.txt")] == [("deleted", 3), ("changed", 4)]
+    assert env.remote.files[f"{OLD}/sub/b.txt"] == ["welt", "neu"]
     assert f"{NAS}/sub/b.txt" not in env.remote.files
     assert "sub/b.txt" not in env.db.entries(NAS)
 
@@ -175,7 +287,7 @@ def test_upload_retries_then_reports_failure_and_catches_up(env):
     env.remote.patch(fail={"upload": 99})
     assert (env.run().failed, env.remote.files[f"{NAS}/a.txt"]) == (1, ["hallo"])
     env.remote.patch(fail={})
-    assert env.run().changed == 1
+    assert env.run(now=NOW + timedelta(days=1)).changed == 1
 
 
 def test_network_loss_during_run_aborts_instead_of_trying_every_file(env, monkeypatch):
@@ -305,14 +417,24 @@ def test_filename_that_is_not_utf8_fails_alone(env):
     assert all(p.current.encode() is not None for p in seen)
 
 
-@pytest.mark.parametrize("keep_days, survivors", [(90, ["2026-12-01_03-00-00", "notizen"]),
-                                                  (0, ["2026-01-01_03-00-00", "2026-12-01_03-00-00", "notizen"])])
-def test_retention(env, keep_days, survivors):
-    names = ["2026-01-01_03-00-00", "2026-12-01_03-00-00", "notizen"]
-    env.remote.patch(folders=["/my-files", "/my-files/backup", ARCHIV, *(f"{ARCHIV}/{n}" for n in names)])
-    env.cfg.archive_keep_days = keep_days
+@pytest.mark.parametrize("keep_days, survivors", [
+    (0, ["2026-01-01_03-00-00", "2026-12-01_03-00-00", "2026-12-22_04-00-00", "notizen"]),
+    (90, ["2026-12-01_03-00-00", "2026-12-22_04-00-00", "notizen"]),
+    (1, ["2026-12-22_04-00-00", "notizen"])])
+def test_retention_per_job(env, keep_days, survivors):
+    names = ["2026-01-01_03-00-00", "2026-12-01_03-00-00", "2026-12-22_04-00-00", "notizen"]
+    other = f"{ARCHIV}/anderer/2026-01-01_03-00-00"
+    for name in names:
+        env.remote.put(f"{ARCHIV}/docs/{name}/a.txt", "x")
+        env.db.add_version(env.job, "a.txt", saved_at="", replaced_at=name, size=1, kind="changed",
+                           archive_path=f"{ARCHIV}/docs/{name}/a.txt")
+    env.remote.folder(other)
+    env.cfg.sources[0].keep_days = keep_days
     env.run()
-    assert sorted(f.rsplit("/", 1)[1] for f in env.remote.folders if f.startswith(ARCHIV + "/")) == survivors
+    folders = [f for f in env.remote.folders if f.startswith(f"{ARCHIV}/docs/")]
+    assert sorted(f.rsplit("/", 1)[1] for f in folders) == survivors
+    assert sorted(v.replaced_at for v in env.db.versions(env.job, "a.txt")) == survivors
+    assert other in env.remote.folders
 
 
 def test_progress_reports_start_and_end(env):
