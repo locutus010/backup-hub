@@ -81,16 +81,17 @@ steht in einem Satz, ob alles in Ordnung ist. Hell und dunkel, auch am Handy bed
 ## Verhalten
 
 **Versionen beim Backup.** Bevor eine Gruppe geänderter Dateien hochgeladen wird, kopiert protonback deren alten Stand nach
-`<archiv>/<zeitpunkt>/<job>/<pfad>`, also dorthin, wo gelöschte Dateien schon heute landen. Scheitert die Kopie, wird die
+`<archiv>/<cloud-ordner des jobs>/<zeitpunkt>/<pfad>`. Dorthin wandern künftig auch gelöschte Dateien (bisher
+`<archiv>/<zeitpunkt>/<ordner>/…`; umstellen kostet nichts, da noch kein echtes Backup läuft). Scheitert die Kopie, wird die
 Datei in diesem Lauf nicht hochgeladen und als Fehler gemeldet, denn sonst ginge die alte Fassung verloren. Fehlt die Datei
 in der Cloud, gibt es nichts zu kopieren.
 
 Vor jeder Gruppe wird der Zielordner einmal aufgelistet. Ist der Inhalt laut Prüfsumme schon gleich, wird weder kopiert noch
 hochgeladen, nur der Index nachgetragen. Sonst würde ein verlorener Index jede Datei doppelt ablegen.
 
-Aufgeräumt wird je Job nach seiner Aufbewahrungsdauer (Standard 90 Tage, 0 = unbegrenzt): `<archiv>/<zeitpunkt>/<job>` wandert
-in den Proton-Papierkorb, der Zeitpunkt-Ordner erst, wenn kein anderer Job mehr darin liegt. Eine Tabelle `versions` merkt sich Job, Pfad, Zeitpunkt, Größe, Art (geändert, gelöscht) und
-Archivpfad. Versionen gibt es ab Einführung, nicht rückwirkend.
+Aufgeräumt wird je Job nach seiner Aufbewahrungsdauer (Standard 90 Tage, 0 = unbegrenzt): Abgelaufene Zeitpunkt-Ordner
+wandern in den Proton-Papierkorb. Eine Tabelle `versions` merkt sich Job, Pfad, wann diese Fassung gesichert und wann sie abgelöst wurde, Größe, Art
+(geändert, gelöscht) und Archivpfad. Versionen gibt es ab Einführung, nicht rückwirkend.
 
 **Zeitplan.** Ein Hintergrundfaden prüft jede halbe Minute, welcher Job fällig ist. Ein verpasster Termin wird nach dem Start
 genau einmal nachgeholt. Backups laufen nacheinander, Syncs ebenso, beide Arten dürfen gleichzeitig laufen (heutige Locks).
