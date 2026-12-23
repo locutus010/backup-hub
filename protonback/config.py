@@ -55,13 +55,28 @@ def load(path: Path | None = None) -> Config:
     )
 
 
-def save(cfg: Config, path: Path | None = None) -> None:
+def validate(cfg: Config) -> None:
     names = [s.name for s in cfg.sources]
     if len(names) != len(set(names)):
         raise ValueError("Quellen-Namen müssen eindeutig sein.")
     for s in cfg.sources:
-        if not s.name or not s.local_path or not s.remote_path:
+        if not s.name or not s.local_path or not s.remote_path.strip("/"):
             raise ValueError("Quelle unvollständig: Name, lokaler Pfad und Remote-Pfad sind Pflicht.")
+    for root in (cfg.remote_root, cfg.archive_root):
+        if not root.startswith("/my-files/"):
+            raise ValueError(f"Cloud-Pfad muss unter /my-files/ liegen: {root}")
+    if cfg.archive_keep_days < 0:
+        raise ValueError("Archiv-Aufbewahrung darf nicht negativ sein.")
+    targets = [f"{cfg.remote_root.rstrip('/')}/{s.remote_path.strip('/')}/" for s in cfg.sources]
+    targets.append(cfg.archive_root.rstrip("/") + "/")
+    for i, a in enumerate(targets):
+        for b in targets[i + 1:]:
+            if a.startswith(b) or b.startswith(a):
+                raise ValueError(f"Cloud-Pfade überschneiden sich: {a} und {b}")
+
+
+def save(cfg: Config, path: Path | None = None) -> None:
+    validate(cfg)
     path = path or config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     doc = {

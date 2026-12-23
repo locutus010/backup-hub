@@ -106,6 +106,13 @@ class Database:
         )
         self.conn.commit()
 
+    def abort_stale_runs(self) -> int:
+        cur = self.conn.execute(
+            "UPDATE runs SET finished_at=?, status='aborted', message='Lauf wurde abgebrochen.'"
+            " WHERE status='running'", (_now(),))
+        self.conn.commit()
+        return cur.rowcount
+
     def last_runs(self, limit: int = 20) -> list[RunRow]:
         rows = self.conn.execute(
             "SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,)

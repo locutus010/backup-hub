@@ -1,4 +1,6 @@
-from datetime import date
+from datetime import datetime
+
+import pytest
 
 from protonback.diff import FileStat, archive_dir, compute_diff, scan_source
 
@@ -36,5 +38,18 @@ def test_compute_diff_empty_index_means_all_new():
     assert d.changed == [] and d.deleted == []
 
 
-def test_archive_dir_format():
-    assert archive_dir("/backup/archive/", date(2026, 7, 12)) == "/backup/archive/2026-07-12"
+def test_scan_source_raises_on_unreadable_folder(tmp_path):
+    (tmp_path / "ok.txt").write_text("x")
+    locked = tmp_path / "zu"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            scan_source(tmp_path)
+    finally:
+        locked.chmod(0o755)
+
+
+def test_archive_dir_contains_time():
+    moment = datetime(2026, 12, 23, 3, 0, 5)
+    assert archive_dir("/my-files/archiv/", moment) == "/my-files/archiv/2026-12-23_03-00-05"

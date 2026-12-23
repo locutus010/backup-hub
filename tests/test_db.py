@@ -51,3 +51,11 @@ def test_run_lock_blocks_second_acquire(tmp_path):
     # nach Freigabe wieder möglich
     with RunLock(lock_path):
         pass
+
+
+def test_abort_stale_runs_only_touches_running(tmp_path):
+    db = Database(tmp_path / "index.sqlite")
+    done, stale = db.start_run("a.log"), db.start_run("b.log")
+    db.finish_run(done, "ok")
+    assert db.abort_stale_runs() == 1
+    assert {r.id: r.status for r in db.last_runs()} == {done: "ok", stale: "aborted"}
