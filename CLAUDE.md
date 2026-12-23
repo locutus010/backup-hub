@@ -16,8 +16,8 @@ uv sync                              # Umgebung aufbauen
 uv run pytest -q                     # gesamte Suite
 uv run pytest tests/test_diff.py -v  # eine Datei
 uv run pytest -k test_run_lock       # ein einzelner Test
-uv run protonback run                # headless Backup-Lauf (ab Task 9)
-uv run protonback timer              # systemd-Timer einrichten (ab Task 10)
+uv run protonback run                # headless Backup-Lauf
+uv run protonback timer              # systemd-Timer einrichten
 uv run protonback                    # TUI (ab Task 12)
 ```
 
@@ -26,8 +26,8 @@ uv run protonback                    # TUI (ab Task 12)
 ## Stand der Implementierung
 
 Der Plan `docs/superpowers/plans/2026-07-12-protonback.md` ist die maßgebliche Quelle (am
-2026-12-23 für CLI 0.9.0 überarbeitet). **Tasks 1–5 sind implementiert** (`config.py`, `db.py`,
-`diff.py`), ab Task 6 ist alles offen. Etappe 1 (Tasks 6–11) liefert das automatische Backup ohne
+2026-12-23 für CLI 0.9.0 überarbeitet). **Tasks 1–10 sind implementiert**, dazu
+das README aus Task 11. Offen ist dort der Test am echten Konto (nur mit Zustimmung des Nutzers). Etappe 1 (Tasks 6–11) liefert das automatische Backup ohne
 Oberfläche und endet mit einem Test am echten Konto. Danach entscheidet der Nutzer, ob Etappe 2
 (TUI, Tasks 12–15) gebaut wird.
 
