@@ -24,8 +24,17 @@ Anmeldung, dazu das am echten Konto getestete Skript `~/claude/proton-sync/proto
 
 - **`move` endet auch bei Fehlern mit Exit 0.** Nur `-j` zeigt es: `[{"uid", "ok": false, "error": …}]`,
   etwa bei belegtem Zielnamen (`NodeWithSameNameExistsValidationError`). Ist schon der Quellpfad falsch,
-  kommt Exit 1. Für `trash` wird dasselbe Format angenommen, aber nicht getestet: Der Papierkorb des
-  Nutzers blieb unberührt. Weicht es ab, meldet protonback eine Warnung beim Archiv-Aufräumen.
+  kommt Exit 1. `trash -j` antwortet genauso, am echten
+  Konto bestätigt: `[{"uid": "…", "ok": true}]`.
+- **Download benennt um:** `" \ : ? < > | *` werden lokal zu `_`, ohne Hinweis im Bericht. `a?` und `a*` würden
+  sich in einem Aufruf also überschreiben. `download_many` lädt solche Namen einzeln und benennt sie zurück.
+  Hochladen, Auflisten und `trash` behalten den Namen.
+- **Parallele Aufrufe** können mit `SQLITE_BUSY_RECOVERY` und Exit 1 scheitern (1-mal gesehen, danach 0 von 48).
+  `list` wird deshalb wiederholt.
+
+**Sync-Test am 2026-12-23** unter `/my-files/protonback-test/sync`, lokale Seite ein normaler Ordner statt eines
+NAS-Shares: Zusammenführen, Änderungen, Löschungen, Konflikte in beide Richtungen, `--dry-run`, Notbremse und
+14 schwierige Namen. Danach stimmten Prüfsummen und Ordner auf beiden Seiten überein.
 - **Lokale Pfade mit `[`, `*`, `?` oder `{` sind Suchmuster**, Cloud-Pfade nicht. Backslash maskiert
   nicht, Zeichenklassen schon: `[[]`, `[*]`, `[?]`, `[{]`. Nicht möglich sind `{x,y}` und Musterzeichen
   zusammen mit einem Backslash.

@@ -28,7 +28,7 @@ uv run protonback timer              # systemd-Timer einrichten
 Der Plan `docs/superpowers/plans/2026-07-12-protonback.md` ist die maßgebliche Quelle (am
 2026-12-23 für CLI 0.9.0 überarbeitet). **Tasks 1–10 sind implementiert**, dazu
 das README aus Task 11. Der Test am
-echten Konto ist bestanden, offen ist die Inbetriebnahme mit den echten Quellen. Etappe 1 (Tasks 6–11) liefert das automatische Backup ohne
+echten Konto ist bestanden, ebenso der des Syncs (Plan `2026-12-23-sync.md`). Offen ist die Inbetriebnahme mit den echten Quellen. Etappe 1 (Tasks 6–11) liefert das automatische Backup ohne
 Oberfläche und endet mit einem Test am echten Konto. Danach entscheidet der Nutzer, ob Etappe 2
 (TUI, Tasks 12–15) gebaut wird.
 
@@ -109,6 +109,7 @@ Belegt in `docs/proton-cli-findings.md` (CLI 0.9.0, oberer Abschnitt ist maßgeb
 - `--help` funktioniert nur für vollständige Kommandos, nicht für Gruppen.
 
 - **`move` meldet Fehler nur im JSON, mit Exit 0.** Deshalb immer `-j` und `ok` prüfen.
+- **Download macht aus `" \ : ? < > | *` im Namen `_`.** `download_many` stellt den Namen wieder her.
 - Lokale Pfade mit `[ * ? {` sind Suchmuster; `_literal` in `proton.py` maskiert sie.
 
 ## Konventionen
