@@ -70,9 +70,10 @@ def test_bad_config_is_explained(capsys, text, message):
     assert message in capsys.readouterr().err
 
 
-def test_without_command_shows_help(capsys):
-    assert cli.main([]) == 2
-    assert "run" in capsys.readouterr().out
+@pytest.mark.parametrize("argv", [[], ["backup"], ["run"]])
+def test_backup_is_the_default(source, remote, argv):
+    assert cli.main(argv) == 0
+    assert "/my-files/backup/nas/docs/a.txt" in remote.files
 
 
 def test_timer_installs_schedule_from_config(source, monkeypatch, capsys):

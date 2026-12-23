@@ -20,7 +20,7 @@ def calls(monkeypatch):
 def test_write_units(monkeypatch):
     monkeypatch.setattr(scheduler.shutil, "which", lambda _: "/opt/mit leer/protonback")
     service, timer = scheduler.write_units("*-*-* 03:00:00")
-    assert 'ExecStart="/opt/mit leer/protonback" run' in service.read_text()
+    assert 'ExecStart="/opt/mit leer/protonback" backup' in service.read_text()
     assert "Restart=on-failure" in service.read_text()
     assert "OnCalendar=*-*-* 03:00:00" in timer.read_text()
     assert "Persistent=true" in timer.read_text()
@@ -28,7 +28,7 @@ def test_write_units(monkeypatch):
 
 def test_exec_start_falls_back_to_module(monkeypatch):
     monkeypatch.setattr(scheduler.shutil, "which", lambda _: None)
-    assert scheduler.exec_start().endswith('" -m protonback run')
+    assert scheduler.exec_start().endswith('" -m protonback backup')
 
 
 def test_install_restarts_timer_so_new_schedule_applies(calls):

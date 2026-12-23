@@ -37,7 +37,7 @@ def systemd_dir() -> Path:
 
 def exec_start() -> str:
     binary = shutil.which("protonback")
-    return f'"{binary}" run' if binary else f'"{sys.executable}" -m protonback run'
+    return f'"{binary}" backup' if binary else f'"{sys.executable}" -m protonback backup'
 
 
 def write_units(schedule: str) -> tuple[Path, Path]:

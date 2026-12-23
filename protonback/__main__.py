@@ -13,12 +13,9 @@ from protonback.runner import execute_run
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="protonback", description="NAS-Backup nach Proton Drive")
     sub = parser.add_subparsers(dest="command")
-    sub.add_parser("run", help="Backup jetzt ausführen")
+    sub.add_parser("backup", aliases=["run"], help="Backup mit Versionen und Archiv (Standard)")
     sub.add_parser("timer", help="Zeitplan aus der Konfiguration als systemd-Timer einrichten")
     args = parser.parse_args(argv)
-    if args.command is None:
-        parser.print_help()
-        return 2
     try:
         cfg = config.load()
         config.validate(cfg)

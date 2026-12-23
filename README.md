@@ -55,7 +55,7 @@ neuen Ort. Der alte Stand bleibt unverändert in der Cloud liegen.
 ## Benutzen
 
 ```bash
-protonback run      # jetzt sichern
+protonback          # jetzt sichern, dasselbe wie „protonback backup"
 protonback timer    # Zeitplan aus der Config einrichten, nach jeder Änderung daran erneut
 ```
 
