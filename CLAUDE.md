@@ -5,12 +5,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Repo-Struktur (wichtig)
 
 Dieses Verzeichnis (`/home/locutus010/claude/nas-backup/`) ist ein **eigenständiges Git-Repo**
-(Zweig `main`, noch ohne Remote). Es liegt zwar im Ordner des Eltern-Repos `/home/locutus010/claude/`,
+(Zweig `main`, Remote `origin` = `github.com/locutus010/backup-hub`, **öffentlich**). Es liegt zwar im Ordner des Eltern-Repos `/home/locutus010/claude/`,
 gehört aber nicht dazu: Dort ist `nas-backup/` per `.git/info/exclude` ausgeblendet. Der alte Zweig
 `protonback` im Eltern-Repo ist nur noch Historie, dort nicht weiterarbeiten.
 
 Das Projekt heißt **Backup Hub** (Befehl, Container und Ordner `backup-hub`, Python-Paket `backup_hub`). Bis zum
 2026-12-24 hieß es protonback; Pläne, Specs und ältere Commits nennen noch den alten Namen.
+
+**Vor jedem Push:** Das Repo ist öffentlich. Commits tragen nur die noreply-Adresse von GitHub (in `.git/config` gesetzt),
+nie eine echte Mailadresse. Zugangsdaten, Proton-Kennungen, Anmeldelinks und echte Datei- oder Freigabenamen gehören weder in
+Code noch in Doku, Tests oder Commit-Texte. Der lokale Hook `.git/hooks/pre-push` prüft das; nie mit `--no-verify` umgehen.
 
 ## Befehle
 

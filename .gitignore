@@ -2,3 +2,12 @@
 __pycache__/
 .pytest_cache/
 *.egg-info/
+
+# Laufzeitdaten: enthalten Zugangsdaten oder Dateinamen, gehören nie ins Repo
+auth.json
+config.toml
+*.sqlite*
+*.log
+.env*
+/config/
+/state/
