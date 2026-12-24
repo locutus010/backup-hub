@@ -59,3 +59,12 @@ def test_readme_shows_the_same_stack_as_the_file():
     shown = re.search(r"```yaml\n(.*?)```", (ROOT / "README.md").read_text(), re.S)[1]
     plain = [re.sub(r"\s+#.*", "", line) for line in COMPOSE.splitlines() if not line.lstrip().startswith("#")]
     assert shown.splitlines() == plain
+
+
+def test_build_log_does_not_print_the_github_event():
+    """Es enthält die echte Mailadresse des Kontos, und die Logs sind öffentlich."""
+    steps = (ROOT / ".github" / "workflows" / "image.yml").read_text()
+    assert re.search(r"^  BUILDX_METADATA_PROVENANCE: disabled$", steps, re.M)
+    assert re.search(r'^  DOCKER_BUILD_SUMMARY: "false"$', steps, re.M)
+    assert re.search(r'^  DOCKER_BUILD_RECORD_UPLOAD: "false"$', steps, re.M)
+    assert steps.count("uses: docker/build-push-action") == len(re.findall(r"^          provenance: false$", steps, re.M)) == 2

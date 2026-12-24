@@ -37,7 +37,8 @@ Backup, Sync und Weboberfläche sind am echten Konto getestet. Offen ist der Bet
 
 **Image und Release:** `.github/workflows/image.yml` testet jeden Push auf `main` und startet das Image mit `compose.yaml`
 (`tests/smoke-image.sh`). Nach `ghcr.io/locutus010/backup-hub` kommt es nur mit einem GitHub-Release `vX.Y.Z`, dessen Nummer zu
-`pyproject.toml` und `backup_hub/__init__.py` passt. Logs dort sind öffentlich: nie einen Anmeldelink ausgeben.
+`pyproject.toml` und `backup_hub/__init__.py` passt. Logs dort sind öffentlich: nie einen Anmeldelink ausgeben, und die Schalter
+gegen die Ausgabe des GitHub-Ereignisses nicht entfernen, denn es enthält die echte Mailadresse.
 
 ## Architektur
 

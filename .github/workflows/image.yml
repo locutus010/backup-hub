@@ -17,6 +17,11 @@ permissions:
 
 env:
   IMAGE: ghcr.io/locutus010/backup-hub
+  # Die Logs sind öffentlich. Ohne diese Schalter und 'provenance: false' schreibt die Docker-Aktion das GitHub-Ereignis
+  # hinein, samt der echten Mailadresse des Kontos.
+  BUILDX_METADATA_PROVENANCE: disabled
+  DOCKER_BUILD_SUMMARY: "false"
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
 
 jobs:
   image:
@@ -46,6 +51,7 @@ jobs:
           context: .
           load: true
           platforms: linux/amd64
+          provenance: false
           tags: ${{ env.IMAGE }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
@@ -74,6 +80,7 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64
+          provenance: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
