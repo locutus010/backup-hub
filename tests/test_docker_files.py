@@ -33,3 +33,29 @@ def test_port_and_health_match_the_server():
 def test_image_contains_nothing_private():
     ignored = (ROOT / ".dockerignore").read_text().split()
     assert ignored[0] == "*" and set(ignored[1:]) == {"!pyproject.toml", "!backup_hub", "**/__pycache__"}
+
+
+def test_compose_loads_the_published_image():
+    assert re.search(r"^    image: ghcr\.io/locutus010/backup-hub:latest$", COMPOSE, re.M)
+    assert "build:" not in COMPOSE  # sonst baut der Stack selbst, statt das fertige Image zu laden
+
+
+def test_image_carries_the_licence_of_the_cli():
+    assert "Copyright (c) 2025-2026 Proton AG" in (ROOT / "backup_hub" / "PROTON-CLI-LICENSE.txt").read_text()
+
+
+def test_image_is_tested_before_it_is_published():
+    steps = (ROOT / ".github" / "workflows" / "image.yml").read_text()
+    assert steps.index("pytest") < steps.index("smoke-image.sh") < steps.index("push: true")
+    assert "compose.yaml" in (ROOT / "tests" / "smoke-image.sh").read_text()
+
+
+def test_release_number_matches_the_package():
+    package = re.search(r'^version = "(.+)"$', (ROOT / "pyproject.toml").read_text(), re.M)[1]
+    assert f'"{package}"' in (ROOT / "backup_hub" / "__init__.py").read_text()
+
+
+def test_readme_shows_the_same_stack_as_the_file():
+    shown = re.search(r"```yaml\n(.*?)```", (ROOT / "README.md").read_text(), re.S)[1]
+    plain = [re.sub(r"\s+#.*", "", line) for line in COMPOSE.splitlines() if not line.lstrip().startswith("#")]
+    assert shown.splitlines() == plain

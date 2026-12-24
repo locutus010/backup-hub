@@ -35,6 +35,10 @@ Backup (`plans/2026-07-12-protonback.md`), Sync (`plans/2026-12-23-sync.md`) und
 Die früher geplante Terminal-Oberfläche und der systemd-Timer sind entfallen, die Weboberfläche ersetzt beide.
 Backup, Sync und Weboberfläche sind am echten Konto getestet. Offen ist der Betrieb im Container auf dem NAS.
 
+**Image und Release:** `.github/workflows/image.yml` testet jeden Push auf `main` und startet das Image mit `compose.yaml`
+(`tests/smoke-image.sh`). Nach `ghcr.io/locutus010/backup-hub` kommt es nur mit einem GitHub-Release `vX.Y.Z`, dessen Nummer zu
+`pyproject.toml` und `backup_hub/__init__.py` passt. Logs dort sind öffentlich: nie einen Anmeldelink ausgeben.
+
 ## Architektur
 
 Ein Python-Paket, ein Befehl mit Unterbefehlen: `backup` (Standard), `sync`, `web`, `password`.

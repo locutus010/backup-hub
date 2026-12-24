@@ -1,7 +1,8 @@
+# Compose-Stack für Backup Hub. Anleitung: https://github.com/locutus010/backup-hub#auf-dem-nas-einrichten
+# Anpassen musst du nur die Pfade links vom Doppelpunkt unter „volumes".
 services:
   backup-hub:
-    build: .
-    image: backup-hub
+    image: ghcr.io/locutus010/backup-hub:latest
     container_name: backup-hub
     restart: unless-stopped
     stop_grace_period: 2m          # laufende Übertragung sauber beenden
@@ -13,6 +14,7 @@ services:
       # Enthält die Proton-Anmeldung im Klartext: nicht als Netzwerkfreigabe anbieten.
       - /mnt/user/appdata/backup-hub:/config
       # Jede Freigabe einzeln unter /nas. Für ein Backup genügt Lesen (:ro), der Sync muss schreiben.
+      # Trag nur Ordner ein, die es schon gibt: Fehlende legt Docker sonst leer an.
       - /mnt/user/Fotos:/nas/Fotos:ro
       - /mnt/user/Dokumente:/nas/Dokumente
     read_only: true

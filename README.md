@@ -1,7 +1,10 @@
 # Backup Hub
 
 Verbindet NAS-Ordner mit Proton Drive. Läuft als Docker-Container auf dem NAS, wird im Browser bedient und nutzt die
-offizielle Proton-Drive-CLI. Es gibt zwei Arten von Jobs:
+offizielle Proton-Drive-CLI. Backup Hub selbst ist ein privates Projekt, kein offizielles Programm von Proton, und wird von
+Proton nicht unterstützt.
+
+Es gibt zwei Arten von Jobs:
 
 | | Backup | Sync |
 |---|---|---|
@@ -14,44 +17,100 @@ offizielle Proton-Drive-CLI. Es gibt zwei Arten von Jobs:
 > Papierkörben. Für wichtige Ordner richte zusätzlich ein Backup ein; beides geht für denselben NAS-Ordner, nur die
 > Cloud-Ordner müssen verschieden sein.
 
-## Auf dem NAS einrichten (Unraid, x86-64)
+## Auf dem NAS einrichten
 
-1. Dieses Verzeichnis aufs NAS kopieren, zum Beispiel nach `/mnt/user/appdata/backup-hub-src`.
-2. Im Terminal des NAS den Config-Ordner anlegen und dem Container-Benutzer geben:
+Das fertige Image liegt unter `ghcr.io/locutus010/backup-hub`, du musst nichts selbst bauen. Es läuft auf x86-64-Prozessoren
+mit AVX2, denn das verlangt die Proton-CLI. Ob dein NAS das kann, zeigt dieser Befehl im Terminal des NAS; er muss „AVX2
+vorhanden" ausgeben:
 
-   ```bash
-   mkdir -p /mnt/user/appdata/backup-hub && chown 99:100 /mnt/user/appdata/backup-hub
-   ```
+```bash
+grep -qw avx2 /proc/cpuinfo && echo "AVX2 vorhanden" || echo "AVX2 fehlt"
+```
 
-3. In `compose.yaml` unter `volumes` deine Freigaben eintragen, jede als `/nas/<Name>`. Für ein Backup genügt `:ro`
-   (nur lesen), dann lassen sich alte Versionen aber nur herunterladen und nicht aufs NAS zurücklegen.
-   Ein Sync braucht Schreibrecht.
-4. Bauen und starten (auf Unraid mit dem Plugin „Compose Manager"):
+### 1. Config-Ordner anlegen
 
-   ```bash
-   cd /mnt/user/appdata/backup-hub-src && docker compose up -d --build
-   ```
+Er muss dem Benutzer des Containers gehören (99:100, auf Unraid `nobody:users`):
 
-5. Den Einmalcode ablesen:
+```bash
+mkdir -p /mnt/user/appdata/backup-hub && chown 99:100 /mnt/user/appdata/backup-hub
+```
+
+### 2. Compose-Stack anlegen
+
+Diesen Text brauchst du gleich. Er steht auch in [`compose.yaml`](compose.yaml), dort mit Kommentaren:
+
+```yaml
+services:
+  backup-hub:
+    image: ghcr.io/locutus010/backup-hub:latest
+    container_name: backup-hub
+    restart: unless-stopped
+    stop_grace_period: 2m
+    user: "99:100"
+    ports: ["8765:8765"]
+    environment:
+      TZ: Europe/Berlin
+    volumes:
+      - /mnt/user/appdata/backup-hub:/config
+      - /mnt/user/Fotos:/nas/Fotos:ro
+      - /mnt/user/Dokumente:/nas/Dokumente
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+```
+
+**Vor dem Start** ersetzt du `Fotos` und `Dokumente` durch deine eigenen Freigaben, eine Zeile je Freigabe:
+
+- Links steht der Ordner auf dem NAS, rechts immer `/nas/<Name>`. Nur was hier steht, kann Backup Hub sehen.
+- Trag nur Ordner ein, die es schon gibt. Fehlende legt Docker leer an, auf Unraid entsteht dabei eine neue Freigabe.
+- `:ro` am Ende heißt „nur lesen" und genügt für ein Backup. Alte Versionen lassen sich dann herunterladen, aber nicht aufs
+  NAS zurücklegen. Ein Sync braucht Schreibrecht, also die Zeile ohne `:ro`.
+
+So wird daraus ein Stack:
+
+- **Unraid** mit dem Plugin „Compose Manager": Reiter *Docker*, ganz unten *Add New Stack*, Name `backup-hub`. Beim Stack
+  *Edit Stack* → *Compose File*, Text einfügen, speichern, dann *Compose Up*.
+- **Portainer:** *Stacks* → *Add stack*, Name `backup-hub`, Text in den *Web editor* einfügen, *Deploy the stack*.
+- **Terminal:** Text als `compose.yaml` in einen eigenen Ordner legen und dort starten:
+
+  ```bash
+  docker compose up -d
+  ```
+
+### 3. Anmelden und verbinden
+
+1. Den Einmalcode ablesen:
 
    ```bash
    docker logs backup-hub
    ```
 
-6. `http://<NAS>:8765` öffnen, mit dem Einmalcode ein Passwort festlegen, mit Proton verbinden, den ersten Job anlegen.
+2. `http://<NAS>:8765` öffnen und mit dem Einmalcode ein Passwort festlegen.
+3. Mit Proton verbinden. Die Oberfläche zeigt dafür einen Link, der sich auf jedem Gerät öffnen lässt. Dein
+   Proton-Passwort gibst du nur bei Proton selbst ein.
+4. Den ersten Job anlegen, am besten mit einem kleinen Ordner, und mit „Prüfen" ansehen, was er tun würde.
 
-Zum Verbinden zeigt die Oberfläche einen Link zu Proton. Er lässt sich auf jedem Gerät öffnen.
+### Aktualisieren
 
-**Ohne Compose** leistet dieser Befehl dasselbe, nachdem du das Image mit `docker build -t backup-hub .` gebaut hast:
+Einstellungen und Index liegen in `/config` und bleiben erhalten. In Unraid *Update Stack*, in Portainer *Update the stack* mit
+*Re-pull image*, im Terminal im Ordner des Stacks:
 
 ```bash
-docker run -d --name backup-hub --restart unless-stopped --stop-timeout 120 --read-only --tmpfs /tmp \
-  --cap-drop ALL --security-opt no-new-privileges:true -p 8765:8765 \
-  -v /mnt/user/appdata/backup-hub:/config \
-  -v /mnt/user/Fotos:/nas/Fotos:ro -v /mnt/user/Dokumente:/nas/Dokumente backup-hub
+docker compose pull && docker compose up -d
 ```
 
-**Aktualisieren:** neuen Stand aufs NAS kopieren und Schritt 4 wiederholen. Einstellungen und Index liegen in `/config`.
+Wer nicht automatisch die neueste Fassung will, ersetzt `latest` durch eine Version, etwa `0.1.0`. Was sich geändert hat, steht
+unter [Releases](https://github.com/locutus010/backup-hub/releases).
+
+### Wenn etwas nicht geht
+
+| Anzeige | Abhilfe |
+|---|---|
+| Log: `/config ist nicht beschreibbar` | Schritt 1 wiederholen, notfalls mit `chown -R` |
+| Log: `Illegal instruction` | Der Prozessor hat kein AVX2 |
+| `port is already allocated` | Links den Port ändern, etwa `"8766:8765"` |
+| Job: Ordner nicht eingebunden oder leer | Pfad links vom Doppelpunkt prüfen, danach den Stack neu starten |
 
 **Passwort vergessen:**
 
@@ -143,4 +202,18 @@ Zeitpläne laufen nur, solange `backup-hub web` läuft. Logs liegen 30 Tage unte
 uv run pytest -q
 ```
 
+Das Image selbst bauen:
+
+```bash
+docker build -t ghcr.io/locutus010/backup-hub:latest .
+```
+
+GitHub testet jeden Stand auf `main` und startet das Image dabei mit der `compose.yaml`. Veröffentlicht wird es nur mit einem
+Release: Version in `pyproject.toml` und `backup_hub/__init__.py` erhöhen, pushen, Release `vX.Y.Z` anlegen.
+
 Die Tests brauchen kein Proton-Konto. Design und Pläne liegen unter `docs/superpowers/`.
+
+## Fremde Bestandteile
+
+Das Image enthält die unveränderte [Proton Drive CLI](https://github.com/ProtonDriveApps/sdk) (MIT-Lizenz, © Proton AG) und die
+Schrift Schibsted Grotesk (SIL Open Font License). Die Lizenztexte liegen bei.

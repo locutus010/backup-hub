@@ -27,7 +27,8 @@ export function connectBox(label, done, style = "main") {
           await api("POST", "/api/proton/cancel");
           idle();
         }, show, { class: "plain" })),
-      h("p", { class: "soft small" }, url ? "Diese Seite merkt von selbst, wenn du fertig bist." : ""));
+      h("p", { class: "soft small" }, (url ? "Diese Seite merkt von selbst, wenn du fertig bist. " : "")
+        + "Backup Hub ist kein offizielles Programm von Proton und wird von Proton nicht unterstützt."));
   };
 
   const poll = async () => {

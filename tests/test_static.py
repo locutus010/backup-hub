@@ -55,3 +55,7 @@ def test_page_shows_the_product_name():
     assert "<title>Backup Hub</title>" in text("index.html")
     package = [p for p in (ROOT / "backup_hub").rglob("*") if p.suffix in (".py", ".js", ".html", ".css")]
     assert package and not [p.name for p in package if "protonback" in p.read_text().lower()]
+
+
+def test_connecting_says_that_the_program_is_unofficial():
+    assert "kein offizielles Programm von Proton" in text("connect.js")
