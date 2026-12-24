@@ -12,12 +12,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from protonback import engine
-from protonback.config import Config, Job, Source, SyncPair
-from protonback.db import Database, Version
-from protonback.diff import ARCHIVE_FORMAT, WORK_DIR, file_sha1
-from protonback.proton import NotFoundError, ProtonClient, ProtonError
-from protonback.trees import RemoteFile, remote_file
+from backup_hub import engine
+from backup_hub.config import Config, Job, Source, SyncPair
+from backup_hub.db import Database, Version
+from backup_hub.diff import ARCHIVE_FORMAT, WORK_DIR, file_sha1
+from backup_hub.proton import NotFoundError, ProtonClient, ProtonError
+from backup_hub.trees import RemoteFile, remote_file
 
 RESERVE = 1_000_000_000  # so viel bleibt beim Herunterladen immer frei
 STALE_SECONDS = 86400

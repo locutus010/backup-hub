@@ -45,10 +45,10 @@ NAS-Shares: Zusammenführen, Änderungen, Löschungen, Konflikte in beide Richtu
 - `create-folder` auf einen vorhandenen Ordner: Exit 1.
 - **Dauer kleiner Dateien:** einzeln im Mittel 1,9 s (Median 1,1 s, 10 Messungen), gemeinsam in einem
   Aufruf 0,2 s je Datei (10 und 30 Dateien). Ein neuer Ordner kostet einige Sekunden extra.
-  protonback lädt deshalb in Gruppen hoch; ein echter Lauf mit 60 Dateien in einem neuen Ordner
+  Backup Hub lädt deshalb in Gruppen hoch; ein echter Lauf mit 60 Dateien in einem neuen Ordner
   brauchte rund 25 s.
 - Verschwindet eine Datei während eines Gruppen-Uploads, fehlt der JSON-Bericht oder er ist
-  unvollständig. protonback wertet dann nichts als gesichert und versucht die Dateien einzeln.
+  unvollständig. Backup Hub wertet dann nichts als gesichert und versucht die Dateien einzeln.
 
 ---
 
@@ -59,7 +59,7 @@ NAS-Shares: Zusammenführen, Änderungen, Löschungen, Konflikte in beide Richtu
 - **`PROTON_DRIVE_CREDENTIALS_STORE`** kennt `keychain`, `unsafe_file`, `pass`. Ohne Schlüsselbund geht nur `unsafe_file`.
   Eine vollständige Anmeldung damit ist noch nicht getestet.
 - **Schreibgeschütztes System, fremder Benutzer (99:100), leeres `HOME`:** Die CLI legt ihre Ordner selbst an und gibt den Link aus.
-- **Alte Revisionen** kann die CLI weder auflisten noch laden. Deshalb legt protonback eigene Kopien an.
+- **Alte Revisionen** kann die CLI weder auflisten noch laden. Deshalb legt Backup Hub eigene Kopien an.
 - **`filesystem copy -j`** kopiert mehrere Dateien in der Cloud; Prüfsumme und Änderungszeit bleiben. Belegter Name:
   `ok: false` im JSON bei Exit 0. Fehlende Quelle: Exit 1.
 - **Versionsliste mit Prüfsummen:** `https://proton.me/download/drive/cli/version.json`. Die SHA-512 im Dockerfile stimmt

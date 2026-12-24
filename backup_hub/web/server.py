@@ -11,14 +11,14 @@ from importlib.resources import files
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from protonback.browse import Missing, NoSpace
-from protonback.config import UnknownJob
-from protonback.login import Connection, Login
-from protonback.proton import AuthError, NotFoundError, ProtonError
-from protonback.service import Busy, Service
-from protonback.web import api
-from protonback.web.api import ApiError, App, Request
-from protonback.web.auth import Auth, Throttled
+from backup_hub.browse import Missing, NoSpace
+from backup_hub.config import UnknownJob
+from backup_hub.login import Connection, Login
+from backup_hub.proton import AuthError, NotFoundError, ProtonError
+from backup_hub.service import Busy, Service
+from backup_hub.web import api
+from backup_hub.web.api import ApiError, App, Request
+from backup_hub.web.auth import Auth, Throttled
 
 MAX_BODY = 64 * 1024
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -32,7 +32,7 @@ SECURITY = {
     "Referrer-Policy": "no-referrer",
 }
 
-log = logging.getLogger("protonback.web")
+log = logging.getLogger("backup_hub.web")
 
 
 def _pattern(path: str) -> re.Pattern[str]:
@@ -42,7 +42,7 @@ def _pattern(path: str) -> re.Pattern[str]:
 def _static() -> dict[str, tuple[str, bytes]]:
     """Alle Dateien der Oberfläche. Ausgeliefert wird nur, was hier steht."""
     found = {}
-    for item in (files("protonback.web") / "static").iterdir():
+    for item in (files("backup_hub.web") / "static").iterdir():
         suffix = item.name[item.name.rfind("."):]
         if suffix in TYPES:
             found["/" + item.name] = (TYPES[suffix], item.read_bytes())
@@ -61,7 +61,7 @@ def create_server(host: str, port: int, service: Service, auth: Auth, login: Log
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
-        server_version, sys_version = "protonback", ""
+        server_version, sys_version = "backup-hub", ""
         timeout = 30
 
         def do_GET(self) -> None:
@@ -131,7 +131,7 @@ def create_server(host: str, port: int, service: Service, auth: Auth, login: Log
 
         def _token(self) -> str:
             try:
-                morsel = SimpleCookie(self.headers.get("Cookie", "")).get("pb_session")
+                morsel = SimpleCookie(self.headers.get("Cookie", "")).get("bh_session")
             except CookieError:
                 return ""
             return morsel.value if morsel else ""

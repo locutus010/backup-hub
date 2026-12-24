@@ -11,14 +11,14 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
-from protonback import engine
-from protonback.config import Config, SyncPair
-from protonback.db import Database, SyncState
-from protonback.diff import ARCHIVE_FORMAT, WORK_DIR, FileStat, file_sha1
-from protonback.engine import Progress
-from protonback.proton import NotFoundError, ProtonClient, ProtonError
-from protonback.reconcile import Action, Base, decide
-from protonback.trees import LocalFile, RemoteFile, Tree, nfc, scan_local, walk_remote
+from backup_hub import engine
+from backup_hub.config import Config, SyncPair
+from backup_hub.db import Database, SyncState
+from backup_hub.diff import ARCHIVE_FORMAT, WORK_DIR, FileStat, file_sha1
+from backup_hub.engine import Progress
+from backup_hub.proton import NotFoundError, ProtonClient, ProtonError
+from backup_hub.reconcile import Action, Base, decide
+from backup_hub.trees import LocalFile, RemoteFile, Tree, nfc, scan_local, walk_remote
 
 MAX_DELETES = 50
 MAX_DELETE_SHARE = 0.2
@@ -197,7 +197,7 @@ def _compare(plan: _Plan, name: str, client: ProtonClient) -> None:
 
 
 def _downloaded_sha1(client: ProtonClient, cloud_path: str) -> str:
-    with tempfile.TemporaryDirectory(prefix="protonback-") as folder:
+    with tempfile.TemporaryDirectory(prefix="backup-hub-") as folder:
         client.download_many([cloud_path], Path(folder))
         return file_sha1(next(Path(folder).iterdir()))
 

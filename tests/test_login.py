@@ -3,8 +3,8 @@ import time
 
 import pytest
 
-from protonback import login as login_module
-from protonback.login import Connection, Login
+from backup_hub import login as login_module
+from backup_hub.login import Connection, Login
 
 
 def wait(condition, seconds=5):

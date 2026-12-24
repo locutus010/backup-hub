@@ -4,12 +4,12 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from protonback import config, service
-from protonback.config import Config, Source, SyncPair
-from protonback.db import AlreadyRunning, Database
-from protonback.engine import Progress, RunResult
-from protonback.service import Busy, Service
-from protonback.syncer import SyncResult
+from backup_hub import config, service
+from backup_hub.config import Config, Source, SyncPair
+from backup_hub.db import AlreadyRunning, Database
+from backup_hub.engine import Progress, RunResult
+from backup_hub.service import Busy, Service
+from backup_hub.syncer import SyncResult
 
 
 class Clock:
@@ -361,7 +361,7 @@ def test_add_and_change_jobs(env, monkeypatch):
         env.service.update_job(SyncPair("a", "/x", "/my-files/A", id="a"))
     with pytest.raises(KeyError):
         env.service.update_job(Source("x", "/x", "x", id="fehlt"))
-    monkeypatch.setenv("PROTONBACK_NAS_ROOT", "/nas")
+    monkeypatch.setenv("BACKUP_HUB_NAS_ROOT", "/nas")
     with pytest.raises(ValueError, match="/nas"):
         env.service.add_job(Source("aussen", "/etc", "aussen"))
 

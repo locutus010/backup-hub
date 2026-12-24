@@ -7,11 +7,11 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from protonback import engine
-from protonback.config import Config, Source
-from protonback.db import Database
-from protonback.engine import Cancelled, run_backup
-from protonback.proton import NotFoundError, ProtonError
+from backup_hub import engine
+from backup_hub.config import Config, Source
+from backup_hub.db import Database
+from backup_hub.engine import Cancelled, run_backup
+from backup_hub.proton import NotFoundError, ProtonError
 from tests.test_sync_random import NAMES, Cloud
 
 TARGET = "/my-files/backup/nas/doku"

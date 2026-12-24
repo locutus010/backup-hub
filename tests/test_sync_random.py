@@ -9,11 +9,11 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from protonback import engine, syncer
-from protonback.config import Config, SyncPair
-from protonback.db import Database
-from protonback.proton import NotFoundError, ProtonError
-from protonback.syncer import run_sync
+from backup_hub import engine, syncer
+from backup_hub.config import Config, SyncPair
+from backup_hub.db import Database
+from backup_hub.proton import NotFoundError, ProtonError
+from backup_hub.syncer import run_sync
 
 ROOT = "/my-files/S"
 NAMES = ["a.txt", "b", "o/a.txt", "o/c.txt", "o/p/d.txt", "q/e.txt"]
@@ -131,7 +131,7 @@ def test_random_history(tmp_path, monkeypatch, seed):
 
     def sides():
         local = {p.relative_to(nas).as_posix(): p.read_text() for p in nas.rglob("*")
-                 if p.is_file() and ".protonback" not in p.parts}
+                 if p.is_file() and ".backup-hub" not in p.parts}
         return local, {p[len(ROOT) + 1:]: v[-1][0] for p, v in cloud.files.items()}
 
     def check(agreed, here, there):
@@ -183,7 +183,7 @@ def test_random_history(tmp_path, monkeypatch, seed):
     assert sync().status == "ok"
     last = sync()
     local, remote = sides()
-    folders = {p.relative_to(nas).as_posix() for p in nas.rglob("*") if p.is_dir() and ".protonback" not in p.parts}
+    folders = {p.relative_to(nas).as_posix() for p in nas.rglob("*") if p.is_dir() and ".backup-hub" not in p.parts}
     assert local == remote
     assert folders == {p[len(ROOT) + 1:] for p in cloud.folders if p.startswith(ROOT + "/")}
     assert (last.uploaded, last.downloaded, last.deleted_local, last.deleted_remote, last.conflicts, last.failed) == (0,) * 6

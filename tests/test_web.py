@@ -9,13 +9,13 @@ import time
 
 import pytest
 
-from protonback import config
-from protonback.config import Config, Source, SyncPair
-from protonback.db import Database
-from protonback.login import Login
-from protonback.service import Service
-from protonback.web import api, server
-from protonback.web.auth import Auth
+from backup_hub import config
+from backup_hub.config import Config, Source, SyncPair
+from backup_hub.db import Database
+from backup_hub.login import Login
+from backup_hub.service import Service
+from backup_hub.web import api, server
+from backup_hub.web.auth import Auth
 
 PW = "ein langes Passwort"
 
@@ -36,7 +36,7 @@ class Client:
         return response, data
 
     def __call__(self, method, path, body=None, **headers):
-        head = {"Cookie": f"pb_session={self.cookie}"} if self.cookie else {}
+        head = {"Cookie": f"bh_session={self.cookie}"} if self.cookie else {}
         if method != "GET":
             head |= {"Content-Type": "application/json", "Origin": self.origin}
             body = json.dumps(body or {})
@@ -61,8 +61,8 @@ def nas(tmp_path, monkeypatch):
     (root / "doku" / "tief").mkdir(parents=True)
     (root / "doku" / "a.txt").write_text("hallo")
     (root / "leer").mkdir()
-    monkeypatch.setenv("PROTONBACK_NAS_ROOT", str(root))
-    monkeypatch.setattr("protonback.engine.is_mounted", lambda path: True)
+    monkeypatch.setenv("BACKUP_HUB_NAS_ROOT", str(root))
+    monkeypatch.setattr("backup_hub.engine.is_mounted", lambda path: True)
     return root
 
 
@@ -120,7 +120,7 @@ def test_every_api_address_needs_login(web):
         checked += 1
         assert not route.public
         assert web(route.method, path)[0] == 401, route.path
-        assert web(route.method, path, Cookie="pb_session=erfunden")[0] == 401, route.path
+        assert web(route.method, path, Cookie="bh_session=erfunden")[0] == 401, route.path
     assert checked > 15
 
 
@@ -199,7 +199,7 @@ def test_hand_made_mount_setting_survives_edit(web, nas):
 
 def test_busy_job_returns_409(web, nas, monkeypatch):
     gate = threading.Event()
-    monkeypatch.setattr("protonback.service.execute_job", lambda *a, **k: gate.wait(5) and None)
+    monkeypatch.setattr("backup_hub.service.execute_job", lambda *a, **k: gate.wait(5) and None)
     _, created = web("POST", "/api/jobs", job(nas))
     assert web("POST", f"/api/jobs/{created['id']}/run")[0] == 200
     status, answer = web("POST", f"/api/jobs/{created['id']}/run")
@@ -210,7 +210,7 @@ def test_busy_job_returns_409(web, nas, monkeypatch):
 def test_nas_folders_stay_below_root(web, nas, tmp_path):
     (tmp_path / "geheim").mkdir()
     (nas / "link").symlink_to(tmp_path / "geheim")
-    (nas / "doku/.protonback").mkdir()
+    (nas / "doku/.backup-hub").mkdir()
     status, answer = web("GET", "/api/folders/nas")
     assert status == 200 and [f["name"] for f in answer["folders"]] == ["doku", "leer"]
     assert (answer["path"], answer["parent"]) == (str(nas), None)
@@ -284,7 +284,7 @@ def test_too_large_body(web):
 
 @pytest.mark.parametrize("body", ["", "{", "[]", "null", '"text"'])
 def test_body_must_be_an_object(web, body):
-    head = {"Content-Type": "application/json", "Origin": web.origin, "Cookie": f"pb_session={web.cookie}"}
+    head = {"Content-Type": "application/json", "Origin": web.origin, "Cookie": f"bh_session={web.cookie}"}
     assert web.raw("POST", "/api/jobs", body, head)[0].status == 400
 
 
@@ -348,10 +348,10 @@ def test_sync_job_and_approval(web, nas, remote):
 
 
 def test_web_command_needs_nas_root(monkeypatch, capsys):
-    from protonback import __main__ as cli
-    monkeypatch.delenv("PROTONBACK_NAS_ROOT", raising=False)
+    from backup_hub import __main__ as cli
+    monkeypatch.delenv("BACKUP_HUB_NAS_ROOT", raising=False)
     assert cli.main(["web"]) == 1
-    assert "PROTONBACK_NAS_ROOT" in capsys.readouterr().err
+    assert "BACKUP_HUB_NAS_ROOT" in capsys.readouterr().err
 
 
 def test_service_stops_cleanly_on_sigterm(nas, remote, tmp_path):
@@ -359,7 +359,7 @@ def test_service_stops_cleanly_on_sigterm(nas, remote, tmp_path):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    process = subprocess.Popen([sys.executable, "-m", "protonback", "web", "--port", str(port)],
+    process = subprocess.Popen([sys.executable, "-m", "backup_hub", "web", "--port", str(port)],
                                stderr=subprocess.PIPE, text=True)
     try:
         lines = [process.stderr.readline() for _ in range(2)]
@@ -396,7 +396,7 @@ def test_files_and_history(saved):
 
 
 def download(web, query):
-    return web.raw("GET", f"/api/jobs/{web.job}/download?{query}", headers={"Cookie": f"pb_session={web.cookie}"})
+    return web.raw("GET", f"/api/jobs/{web.job}/download?{query}", headers={"Cookie": f"bh_session={web.cookie}"})
 
 
 def test_download_and_restore(saved, nas):
@@ -424,7 +424,7 @@ def test_download_header_with_hostile_name(web, nas, remote):
 
 
 def test_download_without_space_is_refused(saved, monkeypatch):
-    monkeypatch.setattr("protonback.browse.RESERVE", 1 << 62)
+    monkeypatch.setattr("backup_hub.browse.RESERVE", 1 << 62)
     response, data = download(saved, "path=a.txt")
     assert response.status == 507 and "Platz" in json.loads(data)["error"]
 
@@ -442,7 +442,7 @@ def test_temporary_downloads_are_removed(saved, nas):
 
 def test_trash_and_put_back(web, nas):
     web.job = web("POST", "/api/jobs", job(nas, kind="sync", remote_path="/my-files/Ab"))[1]["id"]
-    place = nas / "doku/.protonback/papierkorb/2026-12-01_03-00-00"
+    place = nas / "doku/.backup-hub/papierkorb/2026-12-01_03-00-00"
     place.mkdir(parents=True)
     (place / "x.txt").write_text("x")
     [item] = web("GET", f"/api/jobs/{web.job}/trash")[1]["files"]
@@ -454,7 +454,7 @@ def test_trash_and_put_back(web, nas):
 
 
 def test_web_explains_unwritable_config(nas, capsys, monkeypatch):
-    from protonback import __main__
+    from backup_hub import __main__
     monkeypatch.setattr("os.access", lambda path, mode: False)  # etwa von Docker als root angelegt
     monkeypatch.setattr(__main__, "create_server", lambda *args: pytest.fail("darf nicht starten"))
     assert __main__.main(["web"]) == 1
@@ -463,7 +463,7 @@ def test_web_explains_unwritable_config(nas, capsys, monkeypatch):
 
 def test_web_creates_home_and_temporary_folder(nas, tmp_path, monkeypatch):
     """Im Container gibt es beide erst, wenn /config eingebunden ist."""
-    from protonback import __main__
+    from backup_hub import __main__
     monkeypatch.setenv("HOME", str(tmp_path / "neu/home"))
     monkeypatch.setenv("TMPDIR", str(tmp_path / "neu/tmp"))
     monkeypatch.setattr(__main__, "create_server", lambda *args: (_ for _ in ()).throw(OSError("belegt")))

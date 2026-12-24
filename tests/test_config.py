@@ -1,13 +1,13 @@
 import pytest
 
-from protonback import config
-from protonback.config import Config, Source, SyncPair
+from backup_hub import config
+from backup_hub.config import Config, Source, SyncPair
 
 
 @pytest.fixture(autouse=True)
 def isolated_dirs(tmp_path, monkeypatch):
-    monkeypatch.setenv("PROTONBACK_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("PROTONBACK_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("BACKUP_HUB_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("BACKUP_HUB_STATE_DIR", str(tmp_path / "state"))
 
 
 def test_defaults_when_no_file_exists():

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parent.parent
-STATIC = ROOT / "protonback" / "web" / "static"
+STATIC = ROOT / "backup_hub" / "web" / "static"
 SCRIPTS = sorted(STATIC.glob("*.js"))
 
 
@@ -49,3 +49,9 @@ def test_static_files_are_packaged(tmp_path):
     [wheel] = tmp_path.glob("*.whl")
     packed = {n.rsplit("/", 1)[1] for n in zipfile.ZipFile(wheel).namelist() if "/web/static/" in n}
     assert packed == {p.name for p in STATIC.iterdir()}
+
+
+def test_page_shows_the_product_name():
+    assert "<title>Backup Hub</title>" in text("index.html")
+    package = [p for p in (ROOT / "backup_hub").rglob("*") if p.suffix in (".py", ".js", ".html", ".css")]
+    assert package and not [p.name for p in package if "protonback" in p.read_text().lower()]

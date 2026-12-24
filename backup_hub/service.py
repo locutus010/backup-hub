@@ -10,19 +10,19 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Callable
 
-from protonback import config, schedule
-from protonback.config import Config, Job, kind
-from protonback.db import AlreadyRunning, Database, PlanState, RunLock, RunRow
-from protonback.engine import Cancelled, Progress
-from protonback.proton import ProtonClient
-from protonback.runner import LOCKS, execute_job
+from backup_hub import config, schedule
+from backup_hub.config import Config, Job, kind
+from backup_hub.db import AlreadyRunning, Database, PlanState, RunLock, RunRow
+from backup_hub.engine import Cancelled, Progress
+from backup_hub.proton import ProtonClient
+from backup_hub.runner import LOCKS, execute_job
 
 RETRIES = 3
 RETRY_AFTER = timedelta(minutes=10)
 LOCKED_WAIT = timedelta(seconds=60)
 SHOWN = 500  # so viele Aktionen eines Probelaufs werden angezeigt
 
-log = logging.getLogger("protonback.service")
+log = logging.getLogger("backup_hub.service")
 
 
 class Busy(Exception):
@@ -363,7 +363,7 @@ def load_config() -> Config:
 
 
 def _check_folder(job: Job) -> None:
-    root = os.environ.get("PROTONBACK_NAS_ROOT", "").rstrip("/")
+    root = os.environ.get("BACKUP_HUB_NAS_ROOT", "").rstrip("/")
     path = os.path.normpath(job.local_path)
     if root and not path.startswith(root + "/"):
         raise ValueError(f"Der NAS-Ordner muss unter {root} liegen.")

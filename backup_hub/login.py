@@ -8,7 +8,7 @@ import time
 from typing import Callable
 from urllib.parse import urlsplit
 
-from protonback.proton import ProtonClient, ProtonError, default_binary
+from backup_hub.proton import ProtonClient, ProtonError, default_binary
 
 TIMEOUT = 15 * 60
 CHECK_EVERY = 300

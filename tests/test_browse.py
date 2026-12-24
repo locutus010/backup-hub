@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from protonback import browse, config
-from protonback.config import Config, Source, SyncPair
-from protonback.db import Database
-from protonback.engine import run_backup
-from protonback.proton import NotFoundError, ProtonClient, ProtonError
+from backup_hub import browse, config
+from backup_hub.config import Config, Source, SyncPair
+from backup_hub.db import Database
+from backup_hub.engine import run_backup
+from backup_hub.proton import NotFoundError, ProtonClient, ProtonError
 
 ROOT, ARCHIVE = "/my-files/backup/nas", "/my-files/backup/archive"
 
@@ -53,7 +53,7 @@ class World:
         return browse.restore(self.cfg, job or self.src, self.db, self.client, relpath, version)
 
     def leftovers(self):
-        return list(self.root.glob(".protonback/*"))
+        return list(self.root.glob(".backup-hub/*"))
 
 
 @pytest.fixture
@@ -96,7 +96,7 @@ def test_unknown_folder_and_job_without_backup(world):
 
 
 def test_folder_hides_work_folder_and_unusable_names(world, remote):
-    remote.put("/my-files/Ab/.protonback/x", "x")
+    remote.put("/my-files/Ab/.backup-hub/x", "x")
     remote.put("/my-files/Ab/ok.txt", "ok")
     remote.patch(raw_nodes={"/my-files/Ab": [
         {"uid": "1", "type": "file", "name": {"ok": False}},
@@ -192,7 +192,7 @@ def test_restore_to_readonly_folder_is_explained(three):
 
 def test_restore_needs_mount(three, monkeypatch):
     three.src.require_mount = True
-    monkeypatch.setattr("protonback.engine.is_mounted", lambda path: False)
+    monkeypatch.setattr("backup_hub.engine.is_mounted", lambda path: False)
     with pytest.raises(ValueError, match="nicht eingebunden"):
         three.restore("a.txt", None)
 
@@ -204,15 +204,15 @@ def test_symlink_inside_job_cannot_escape(three, tmp_path):
     with pytest.raises(browse.NotAllowed):
         three.restore("alt/weg.txt", three.history("alt/weg.txt")[0]["id"])
     (three.root / "alt").unlink()
-    assert not (three.root / ".protonback").exists()  # abgelehnt, bevor etwas angelegt wurde
-    (three.root / ".protonback").symlink_to(outside)
+    assert not (three.root / ".backup-hub").exists()  # abgelehnt, bevor etwas angelegt wurde
+    (three.root / ".backup-hub").symlink_to(outside)
     with pytest.raises(browse.NotAllowed):
         three.restore("alt/weg.txt", three.history("alt/weg.txt")[0]["id"])
     assert list(outside.iterdir()) == []
 
 
 def test_old_restore_leftovers_are_removed(three):
-    stale, fresh = (three.root / f".protonback/restore-{n}" for n in ("alt", "neu"))
+    stale, fresh = (three.root / f".backup-hub/restore-{n}" for n in ("alt", "neu"))
     for folder in (stale, fresh):
         folder.mkdir(parents=True)
     os.utime(stale, (time.time() - 3 * 86400,) * 2)
@@ -221,7 +221,7 @@ def test_old_restore_leftovers_are_removed(three):
 
 
 def trash(world, stamp, relpath, text):
-    path = world.sync_root / ".protonback/papierkorb" / stamp / relpath
+    path = world.sync_root / ".backup-hub/papierkorb" / stamp / relpath
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     return path
@@ -252,8 +252,8 @@ def test_put_back_refuses_foreign_places(world, tmp_path):
     assert [i["relpath"] for i in browse.nas_trash(world.pair)] == ["x.txt"]
 
 
-@pytest.mark.parametrize("path", ["", ".", "..", "/etc/passwd", "a/../b", "a//b", "a/", "./a", "a\0b", ".protonback/x",
-                                  "a/.protonback"])
+@pytest.mark.parametrize("path", ["", ".", "..", "/etc/passwd", "a/../b", "a//b", "a/", "./a", "a\0b", ".backup-hub/x",
+                                  "a/.backup-hub"])
 def test_unsafe_paths(path, world, tmp_path):
     with pytest.raises(browse.NotAllowed):
         browse.safe_relpath(path)
@@ -268,6 +268,6 @@ def test_strange_but_fine_paths():
 
 
 def test_download_retries_busy_cli(three, tmp_path, remote, monkeypatch):
-    monkeypatch.setattr("protonback.proton.BUSY_SLEEP", 0)
+    monkeypatch.setattr("backup_hub.proton.BUSY_SLEEP", 0)
     remote.patch(busy={"download": 2})
     assert three.fetch("a.txt", None, tmp_path).read_text() == "drei!!"

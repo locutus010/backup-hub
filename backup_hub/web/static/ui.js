@@ -45,12 +45,12 @@ export async function api(method, path, body) {
       method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}),
     });
   } catch {
-    throw new Problem(0, "protonback antwortet nicht.");
+    throw new Problem(0, "Backup Hub antwortet nicht.");
   }
   const answer = await response.json().catch(() => ({}));
   if (response.ok) return answer;
   if (response.status === 401 && path !== "/api/login") window.dispatchEvent(new Event("signed-out"));
-  throw new Problem(response.status, answer.error ?? "Unerwartete Antwort von protonback.");
+  throw new Problem(response.status, answer.error ?? "Unerwartete Antwort von Backup Hub.");
 }
 
 let ids = 0;

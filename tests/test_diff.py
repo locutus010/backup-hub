@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from protonback.diff import FileStat, archive_dir, compute_diff, scan_source
+from backup_hub.diff import FileStat, archive_dir, compute_diff, scan_source
 
 
 def test_scan_source_finds_nested_files_skips_symlinks(tmp_path):
@@ -57,7 +57,7 @@ def test_archive_dir_contains_time():
 
 def test_scan_source_skips_work_dir(tmp_path):
     for folder in (tmp_path, tmp_path / "tief"):
-        (folder / ".protonback" / "papierkorb").mkdir(parents=True)
-        (folder / ".protonback" / "papierkorb" / "alt.txt").write_text("x")
+        (folder / ".backup-hub" / "papierkorb").mkdir(parents=True)
+        (folder / ".backup-hub" / "papierkorb" / "alt.txt").write_text("x")
         (folder / "da.txt").write_text("x")
     assert set(scan_source(tmp_path)) == {"da.txt", "tief/da.txt"}

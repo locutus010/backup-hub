@@ -2,8 +2,8 @@ import subprocess
 
 import pytest
 
-from protonback import proton
-from protonback.proton import AuthError, NotFoundError, ProtonClient, ProtonError, UnsupportedNameError
+from backup_hub import proton
+from backup_hub.proton import AuthError, NotFoundError, ProtonClient, ProtonError, UnsupportedNameError
 
 
 def test_list_maps_real_json_schema(remote):

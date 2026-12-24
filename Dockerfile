@@ -10,9 +10,9 @@ COPY . /src
 RUN pip install --no-cache-dir /src && rm -rf /src
 
 # Alles Veränderliche liegt unter /config, der Rest des Containers ist schreibgeschützt.
-ENV PROTONBACK_CONFIG_DIR=/config \
-    PROTONBACK_STATE_DIR=/config/state \
-    PROTONBACK_NAS_ROOT=/nas \
+ENV BACKUP_HUB_CONFIG_DIR=/config \
+    BACKUP_HUB_STATE_DIR=/config/state \
+    BACKUP_HUB_NAS_ROOT=/nas \
     PROTON_DRIVE_CREDENTIALS_STORE=unsafe_file \
     HOME=/config/home \
     TMPDIR=/config/tmp \
@@ -24,4 +24,4 @@ RUN mkdir /config /nas && chown 99:100 /config
 USER 99:100
 EXPOSE 8765
 HEALTHCHECK --interval=60s --timeout=10s --start-period=20s CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=5)"]
-CMD ["protonback", "web", "--host", "0.0.0.0"]
+CMD ["backup-hub", "web", "--host", "0.0.0.0"]

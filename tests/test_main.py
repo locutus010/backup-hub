@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from protonback import __main__ as cli
-from protonback import config, runner
-from protonback.config import Config, Source, SyncPair
-from protonback.db import Database, RunLock
+from backup_hub import __main__ as cli
+from backup_hub import config, runner
+from backup_hub.config import Config, Source, SyncPair
+from backup_hub.db import Database, RunLock
 
 
 @pytest.fixture
@@ -79,7 +79,7 @@ def test_backup_is_the_default(source, remote, argv):
 
 
 def test_command_line_is_used(source, remote, monkeypatch, capsys):
-    monkeypatch.setattr("sys.argv", ["protonback", "sync"])
+    monkeypatch.setattr("sys.argv", ["backup_hub", "sync"])
     assert cli.main() == 1
     assert "Keine Sync-Ordner" in capsys.readouterr().err
 

@@ -9,13 +9,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
-from protonback import browse, config
-from protonback.config import Job, Source, SyncPair
-from protonback.diff import WORK_DIR
-from protonback.login import Connection, Login
-from protonback.proton import ProtonClient
-from protonback.service import Service, deletions, load_config, open_db, run_summary
-from protonback.web.auth import SESSION_SECONDS, Auth
+from backup_hub import browse, config
+from backup_hub.config import Job, Source, SyncPair
+from backup_hub.diff import WORK_DIR
+from backup_hub.login import Connection, Login
+from backup_hub.proton import ProtonClient
+from backup_hub.service import Service, deletions, load_config, open_db, run_summary
+from backup_hub.web.auth import SESSION_SECONDS, Auth
 
 LOG_CHUNK = 256 * 1024
 PAGE = 50
@@ -82,7 +82,7 @@ def route(method: str, path: str, *, public: bool = False):
 
 def cookie(token: str) -> str:
     age = SESSION_SECONDS if token else 0
-    return f"pb_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={age}"
+    return f"bh_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={age}"
 
 
 # --- Anmeldung
@@ -307,7 +307,7 @@ def put_back(r: Request):
 # --- Ordnerauswahl
 
 def nas_root() -> str:
-    return os.path.realpath(os.environ["PROTONBACK_NAS_ROOT"])
+    return os.path.realpath(os.environ["BACKUP_HUB_NAS_ROOT"])
 
 
 def _inside_nas(path: str) -> bool:
@@ -317,7 +317,7 @@ def _inside_nas(path: str) -> bool:
 
 @route("GET", "/api/folders/nas")
 def nas_folders(r: Request):
-    root = os.path.normpath(os.environ["PROTONBACK_NAS_ROOT"])
+    root = os.path.normpath(os.environ["BACKUP_HUB_NAS_ROOT"])
     path = r.query.get("path") or root
     if "\0" in path or os.path.normpath(path) != path or not (path == root or path.startswith(root + "/")) \
             or not _inside_nas(path):
@@ -353,7 +353,7 @@ def cloud_folders(r: Request):
 def settings(r: Request):
     cfg = load_config()
     return {"remote_root": cfg.remote_root, "archive_root": cfg.archive_root,
-            "nas_root": os.environ["PROTONBACK_NAS_ROOT"]}
+            "nas_root": os.environ["BACKUP_HUB_NAS_ROOT"]}
 
 
 @route("PUT", "/api/settings")

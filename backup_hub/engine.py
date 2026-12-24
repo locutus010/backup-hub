@@ -8,10 +8,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from protonback.config import Config, Source
-from protonback.db import Database
-from protonback.diff import ARCHIVE_FORMAT, FileStat, archive_dir, compute_diff, file_sha1, scan_source
-from protonback.proton import (AuthError, NotFoundError, ProtonClient, ProtonError, UnsupportedNameError,
+from backup_hub.config import Config, Source
+from backup_hub.db import Database
+from backup_hub.diff import ARCHIVE_FORMAT, FileStat, archive_dir, compute_diff, file_sha1, scan_source
+from backup_hub.proton import (AuthError, NotFoundError, ProtonClient, ProtonError, UnsupportedNameError,
                                literal_path)
 
 RETRIES = 3
@@ -43,7 +43,7 @@ class Cancelled(Exception):
 
 
 def is_mounted(path: str) -> bool:
-    root = os.environ.get("PROTONBACK_NAS_ROOT")
+    root = os.environ.get("BACKUP_HUB_NAS_ROOT")
     if not root:
         return os.path.ismount(path)
     # Im Container ist oft nur ein Ordner darüber eingebunden, etwa die ganze Freigabe.

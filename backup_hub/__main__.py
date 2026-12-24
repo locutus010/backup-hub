@@ -10,18 +10,18 @@ import sys
 import threading
 from collections.abc import Sequence
 
-from protonback import config
-from protonback.db import AlreadyRunning, Database
-from protonback.proton import ProtonClient
-from protonback.runner import execute_job
-from protonback.login import Login
-from protonback.service import Service
-from protonback.web.auth import Auth
-from protonback.web.server import create_server
+from backup_hub import config
+from backup_hub.db import AlreadyRunning, Database
+from backup_hub.proton import ProtonClient
+from backup_hub.runner import execute_job
+from backup_hub.login import Login
+from backup_hub.service import Service
+from backup_hub.web.auth import Auth
+from backup_hub.web.server import create_server
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="protonback", description="NAS-Backup und Sync mit Proton Drive")
+    parser = argparse.ArgumentParser(prog="backup-hub", description="NAS-Backup und Sync mit Proton Drive")
     sub = parser.add_subparsers(dest="command")
     backup = sub.add_parser("backup", aliases=["run"], help="Backup mit Versionen und Archiv (Standard)")
     sync = sub.add_parser("sync", help="Ordner in beide Richtungen abgleichen, auch Löschungen")
@@ -54,11 +54,11 @@ def _fail(message: str) -> int:
 
 
 def serve(host: str, port: int) -> int:
-    root = os.environ.get("PROTONBACK_NAS_ROOT")
+    root = os.environ.get("BACKUP_HUB_NAS_ROOT")
     if not root or not os.path.isdir(root):
-        return _fail("PROTONBACK_NAS_ROOT muss den Ordner nennen, unter dem die NAS-Freigaben liegen.")
+        return _fail("BACKUP_HUB_NAS_ROOT muss den Ordner nennen, unter dem die NAS-Freigaben liegen.")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    log = logging.getLogger("protonback")
+    log = logging.getLogger("backup_hub")
     folder = config.config_dir()
     try:
         for needed in (str(folder), os.environ.get("HOME"), os.environ.get("TMPDIR")):
@@ -133,7 +133,7 @@ def run_jobs(jobs: Sequence[config.Job], nothing: str, cfg: config.Config, name:
 
 def notify(body: str) -> None:
     try:
-        subprocess.run(["notify-send", "--app-name=protonback", "protonback", body], check=False, timeout=10)
+        subprocess.run(["notify-send", "--app-name=Backup Hub", "Backup Hub", body], check=False, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         pass
 

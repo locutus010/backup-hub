@@ -2,7 +2,7 @@ import itertools
 
 import pytest
 
-from protonback.reconcile import Action, Base, decide
+from backup_hub.reconcile import Action, Base, decide
 
 BASE = Base("alt", "alt")
 

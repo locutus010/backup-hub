@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from protonback import __main__ as cli
-from protonback import config
-from protonback.web.auth import Auth, Throttled
+from backup_hub import __main__ as cli
+from backup_hub import config
+from backup_hub.web.auth import Auth, Throttled
 
 PW = "ein langes Passwort"
 

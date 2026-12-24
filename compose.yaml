@@ -1,8 +1,8 @@
 services:
-  protonback:
+  backup-hub:
     build: .
-    image: protonback
-    container_name: protonback
+    image: backup-hub
+    container_name: backup-hub
     restart: unless-stopped
     stop_grace_period: 2m          # laufende Übertragung sauber beenden
     user: "99:100"                 # nobody:users auf Unraid
@@ -11,7 +11,7 @@ services:
       TZ: Europe/Berlin
     volumes:
       # Enthält die Proton-Anmeldung im Klartext: nicht als Netzwerkfreigabe anbieten.
-      - /mnt/user/appdata/protonback:/config
+      - /mnt/user/appdata/backup-hub:/config
       # Jede Freigabe einzeln unter /nas. Für ein Backup genügt Lesen (:ro), der Sync muss schreiben.
       - /mnt/user/Fotos:/nas/Fotos:ro
       - /mnt/user/Dokumente:/nas/Dokumente

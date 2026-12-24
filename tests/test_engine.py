@@ -5,12 +5,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from protonback import engine
-from protonback.browse import history
-from protonback.config import Config, Source
-from protonback.db import Database
-from protonback.engine import Cancelled, run_backup
-from protonback.proton import ProtonClient, ProtonError
+from backup_hub import engine
+from backup_hub.browse import history
+from backup_hub.config import Config, Source
+from backup_hub.db import Database
+from backup_hub.engine import Cancelled, run_backup
+from backup_hub.proton import ProtonClient, ProtonError
 
 LOG = logging.getLogger("test")
 NOW = datetime(2026, 12, 23, 3, 0, 0)
@@ -192,7 +192,7 @@ def test_cancel_keeps_finished_groups(env):
     ("/nas/../anders", {"/anders"}, False),
 ])
 def test_is_mounted_accepts_mount_above(monkeypatch, path, mounts, expected):
-    monkeypatch.setenv("PROTONBACK_NAS_ROOT", "/nas/")
+    monkeypatch.setenv("BACKUP_HUB_NAS_ROOT", "/nas/")
     monkeypatch.setattr(engine.os.path, "ismount", lambda p: p in mounts)
     assert engine.is_mounted(path) is expected
 

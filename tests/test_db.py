@@ -2,8 +2,8 @@ import sqlite3
 
 import pytest
 
-from protonback.db import AlreadyRunning, Database, PlanState, RunLock, SyncState
-from protonback.diff import FileStat
+from backup_hub.db import AlreadyRunning, Database, PlanState, RunLock, SyncState
+from backup_hub.diff import FileStat
 
 
 @pytest.fixture

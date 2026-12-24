@@ -9,17 +9,17 @@ from pathlib import Path
 
 import tomli_w
 
-from protonback import schedule as schedules
+from backup_hub import schedule as schedules
 
 
 def config_dir() -> Path:
-    default = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "protonback"
-    return Path(os.environ.get("PROTONBACK_CONFIG_DIR", str(default)))
+    default = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "backup-hub"
+    return Path(os.environ.get("BACKUP_HUB_CONFIG_DIR", str(default)))
 
 
 def state_dir() -> Path:
-    default = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "protonback"
-    return Path(os.environ.get("PROTONBACK_STATE_DIR", str(default)))
+    default = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "backup-hub"
+    return Path(os.environ.get("BACKUP_HUB_STATE_DIR", str(default)))
 
 
 def config_path() -> Path:

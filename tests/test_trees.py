@@ -4,8 +4,8 @@ import unicodedata
 
 import pytest
 
-from protonback.proton import ProtonClient, ProtonError
-from protonback.trees import scan_local, walk_remote
+from backup_hub.proton import ProtonClient, ProtonError
+from backup_hub.trees import scan_local, walk_remote
 
 ROOT = "/my-files/S"
 
@@ -25,13 +25,13 @@ def test_scan_local_lists_files_folders_and_unclear(tmp_path):
     (tmp_path / "linkordner").symlink_to(tmp_path / "sub")
     os.mkfifo(tmp_path / "fifo")
     for folder in (tmp_path, tmp_path / "sub"):
-        (folder / ".protonback").mkdir()
-        (folder / ".protonback" / "x").write_text("x")
+        (folder / ".backup-hub").mkdir()
+        (folder / ".backup-hub" / "x").write_text("x")
     tree = scan_local(tmp_path)
     assert set(tree.files) == {"sub/a.txt"}
     assert (tree.files["sub/a.txt"].path, tree.files["sub/a.txt"].size) == ("sub/a.txt", 5)
     assert set(tree.folders) == {"sub", "sub/leer"}
-    assert tree.unclear == {".protonback", "link.txt", "linkordner", "fifo", "sub/.protonback"}
+    assert tree.unclear == {".backup-hub", "link.txt", "linkordner", "fifo", "sub/.backup-hub"}
     assert tree.is_unclear("linkordner/a.txt") and not tree.is_unclear("linkordner2")
 
 
@@ -66,11 +66,11 @@ def test_walk_remote_lists_nested_tree(remote):
 
 def test_walk_skips_dangerous_names(remote):
     remote.folder(ROOT)
-    remote.patch(raw_nodes={ROOT: [raw(n) for n in ("..", ".", "", "a/b", "x\0y", ".protonback")]})
+    remote.patch(raw_nodes={ROOT: [raw(n) for n in ("..", ".", "", "a/b", "x\0y", ".backup-hub")]})
     tree = walk_remote(ProtonClient(), ROOT)
     assert tree.files == {} and tree.folders == {}
     assert len(tree.notes) == 5
-    assert tree.is_unclear(".protonback/tmp")
+    assert tree.is_unclear(".backup-hub/tmp")
 
 
 def test_walk_marks_undecryptable_and_docs(remote):

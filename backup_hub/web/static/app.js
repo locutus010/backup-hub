@@ -39,7 +39,7 @@ function setupPage() {
   const code = h("input", { autocomplete: "one-time-code", autocapitalize: "characters", spellcheck: "false", required: true });
   const password = h("input", { type: "password", autocomplete: "new-password", minlength: "10", required: true });
   const again = h("input", { type: "password", autocomplete: "new-password", required: true });
-  gate("Willkommen bei protonback", "Leg ein Passwort fest. Den Einmalcode findest du im Log des Containers.", [
+  gate("Willkommen bei Backup Hub", "Leg ein Passwort fest. Den Einmalcode findest du im Log des Containers.", [
     field("Einmalcode", code), field("Neues Passwort", password, "Mindestens 10 Zeichen."), field("Passwort wiederholen", again),
   ], "Passwort festlegen", async () => {
     if (password.value !== again.value) throw new Problem(400, "Die Passwörter stimmen nicht überein.");
@@ -49,8 +49,8 @@ function setupPage() {
 
 function loginPage() {
   const password = h("input", { type: "password", autocomplete: "current-password", required: true });
-  gate("protonback", null, [
-    h("input", { type: "text", autocomplete: "username", value: "protonback", hidden: true }), field("Passwort", password),
+  gate("Backup Hub", null, [
+    h("input", { type: "text", autocomplete: "username", value: "backup-hub", hidden: true }), field("Passwort", password),
   ], "Anmelden", () => api("POST", "/api/login", { password: password.value }));
 }
 
@@ -64,10 +64,10 @@ function stop() {
 function shell() {
   const main = h("main");
   const offline = h("p", { class: "note error banner", role: "alert", hidden: true },
-    "protonback antwortet nicht. Ich versuche es weiter.");
+    "Backup Hub antwortet nicht. Ich versuche es weiter.");
   const links = Object.entries(VIEWS).map(([key, [name]]) => h("a", { href: `#/${key}` }, name));
   app.replaceChildren(h("header", {},
-    h("div", { class: "brand" }, h("img", { src: "/icon.svg", alt: "" }), "protonback"),
+    h("div", { class: "brand" }, h("img", { src: "/icon.svg", alt: "" }), "Backup Hub"),
     h("nav", { "aria-label": "Bereiche" }, links)), offline, main);
   return { main, offline, links };
 }
@@ -119,7 +119,7 @@ async function start() {
       if (link.hash === `#/${name}`) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
-    document.title = `${VIEWS[name][0]} – protonback`;
+    document.title = `${VIEWS[name][0]} – Backup Hub`;
     view = VIEWS[name][1](parts.main, { refresh: poll, rest });
     poll();
   };

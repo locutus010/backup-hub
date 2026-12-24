@@ -9,6 +9,9 @@ Dieses Verzeichnis (`/home/locutus010/claude/nas-backup/`) ist ein **eigenständ
 gehört aber nicht dazu: Dort ist `nas-backup/` per `.git/info/exclude` ausgeblendet. Der alte Zweig
 `protonback` im Eltern-Repo ist nur noch Historie, dort nicht weiterarbeiten.
 
+Das Projekt heißt **Backup Hub** (Befehl, Container und Ordner `backup-hub`, Python-Paket `backup_hub`). Bis zum
+2026-12-24 hieß es protonback; Pläne, Specs und ältere Commits nennen noch den alten Namen.
+
 ## Befehle
 
 ```bash
@@ -16,9 +19,9 @@ uv sync                              # Umgebung aufbauen
 uv run pytest -q                     # gesamte Suite
 uv run pytest tests/test_diff.py -v  # eine Datei
 uv run pytest -k test_run_lock       # ein einzelner Test
-uv run protonback backup --dry-run   # Backup, Probelauf (auch „run")
-uv run protonback sync --job NAME    # ein einzelner Sync-Job
-PROTONBACK_NAS_ROOT=/mnt/nas uv run protonback web   # Oberfläche auf http://127.0.0.1:8765
+uv run backup-hub backup --dry-run   # Backup, Probelauf (auch „run")
+uv run backup-hub sync --job NAME    # ein einzelner Sync-Job
+BACKUP_HUB_NAS_ROOT=/mnt/nas uv run backup-hub web   # Oberfläche auf http://127.0.0.1:8765
 ```
 
 ## Stand der Implementierung
@@ -31,7 +34,7 @@ Backup, Sync und Weboberfläche sind am echten Konto getestet. Offen ist der Bet
 ## Architektur
 
 Ein Python-Paket, ein Befehl mit Unterbefehlen: `backup` (Standard), `sync`, `web`, `password`.
-Im Container läuft `protonback web`: HTTP-Server, Planer und Läufe in einem Prozess.
+Im Container läuft `backup-hub web`: HTTP-Server, Planer und Läufe in einem Prozess.
 
 Schichtung (untere Module kennen die oberen nicht):
 
@@ -50,9 +53,9 @@ Gemeinsamer Zustand außerhalb des Codes:
 
 | Ablage | Pfad | Zweck |
 |---|---|---|
-| Config | `~/.config/protonback/config.toml` | Jobs mit Zeitplan und Aufbewahrung; daneben `auth.json` (Passwort-Hash, Sitzungen) |
-| Index | `~/.local/state/protonback/index.sqlite` | Tabelle `files` (Größe + mtime pro Datei) für schnelle Diffs, `runs` für Historie, `versions` für alte Fassungen, `plan_state` für Termine |
-| Logs | `~/.local/state/protonback/logs/run-<ts>.log` | ein Log pro Lauf, die Oberfläche liest mit |
+| Config | `~/.config/backup-hub/config.toml` | Jobs mit Zeitplan und Aufbewahrung; daneben `auth.json` (Passwort-Hash, Sitzungen) |
+| Index | `~/.local/state/backup-hub/index.sqlite` | Tabelle `files` (Größe + mtime pro Datei) für schnelle Diffs, `runs` für Historie, `versions` für alte Fassungen, `plan_state` für Termine |
+| Logs | `~/.local/state/backup-hub/logs/run-<ts>.log` | ein Log pro Lauf, die Oberfläche liest mit |
 
 Backup-Strategie ist **Mirror + eigene Versionen**: Vor dem Überschreiben wird die alte Fassung in der Cloud nach
 `<archive_root>/<cloud-ordner des jobs>/JJJJ-MM-TT_HH-MM-SS/<relpfad>` kopiert, Gelöschtes dorthin verschoben. Beides steht in
@@ -83,7 +86,7 @@ nur nach nachweislich gelungener Aktion geschrieben, denn aus ihm folgen später
 - **Tests brauchen nie ein echtes Proton-Konto.** Die CLI wird durch das ausführbare Fake-Skript
   `tests/fakes/proton-drive` ersetzt (Remote-Zustand als JSON in `$FAKE_REMOTE`).
 - **Alle Pfade sind per Env übersteuerbar**, damit Tests isoliert bleiben:
-  `PROTONBACK_CONFIG_DIR`, `PROTONBACK_STATE_DIR`, `PROTONBACK_NAS_ROOT`, `PROTON_DRIVE_CLI`.
+  `BACKUP_HUB_CONFIG_DIR`, `BACKUP_HUB_STATE_DIR`, `BACKUP_HUB_NAS_ROOT`, `PROTON_DRIVE_CLI`.
 - **`proton.py` isoliert die CLI-Syntax.** Weicht die reale CLI ab, ändern sich nur die
   Argumentlisten dort — die Methodensignaturen aus Task 7 bleiben stabil.
 - **SQLite im WAL-Modus**, jede Anfrage öffnet ihre eigene Verbindung. Läufe serialisiert der `RunLock` (fcntl-Datei-Lock).

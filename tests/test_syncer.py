@@ -6,11 +6,11 @@ from datetime import datetime
 
 import pytest
 
-from protonback import engine, syncer
-from protonback.config import Config, SyncPair
-from protonback.db import Database
-from protonback.proton import ProtonClient, ProtonError
-from protonback.syncer import run_sync
+from backup_hub import engine, syncer
+from backup_hub.config import Config, SyncPair
+from backup_hub.db import Database
+from backup_hub.proton import ProtonClient, ProtonError
+from backup_hub.syncer import run_sync
 
 NOW = datetime(2026, 12, 23, 12, 0, 0)
 STAMP = "2026-12-23_12-00-00"
@@ -38,14 +38,14 @@ class Env:
     def local(self):
         """{Pfad: Inhalt} ohne den Arbeitsordner."""
         return {p.relative_to(self.nas).as_posix(): p.read_text() for p in sorted(self.nas.rglob("*"))
-                if p.is_file() and not p.is_symlink() and ".protonback" not in p.parts}
+                if p.is_file() and not p.is_symlink() and ".backup-hub" not in p.parts}
 
     def cloud(self):
         return {p[len(C) + 1:]: v[-1] for p, v in self.remote.files.items() if p.startswith(C + "/")}
 
     def local_folders(self):
         return {p.relative_to(self.nas).as_posix() for p in self.nas.rglob("*")
-                if p.is_dir() and ".protonback" not in p.parts}
+                if p.is_dir() and ".backup-hub" not in p.parts}
 
     def cloud_folders(self):
         return {p[len(C) + 1:] for p in self.remote.folders if p.startswith(C + "/")}
@@ -60,7 +60,7 @@ class Env:
         if expected is not None:
             assert self.local() == expected
         assert counts(self.run()) == (0, 0, 0, 0, 0, 0)
-        assert not (self.nas / ".protonback" / "tmp").exists()
+        assert not (self.nas / ".backup-hub" / "tmp").exists()
 
 
 def counts(r):
@@ -104,7 +104,7 @@ def test_deletions_travel_both_ways(env, remote):
     env.write("bleibt.txt", "x")
     assert counts(env.run()) == (1, 0, 1, 1, 0, 0)
     assert remote.trashed == {f"{C}/a.txt": ["A"]}
-    assert (env.nas / f".protonback/papierkorb/{STAMP}/sub/b.txt").read_text() == "B"
+    assert (env.nas / f".backup-hub/papierkorb/{STAMP}/sub/b.txt").read_text() == "B"
     assert not (env.nas / "sub").exists()
     env.settled({"bleibt.txt": "x"})
 
@@ -263,7 +263,7 @@ def test_dry_run_changes_nothing(env, remote, caplog):
         assert line in caplog.text
     assert env.both() == before
     assert env.db.sync_entries(syncer.pair_key(env.cfg.sync[0])) == state
-    assert not (env.nas / ".protonback").exists()
+    assert not (env.nas / ".backup-hub").exists()
 
 
 def test_unclear_entries_are_never_deleted(env, remote):
@@ -409,7 +409,7 @@ def test_changed_paths_start_fresh(env):
 
 
 def test_local_trash_expires(env, tmp_path):
-    trash = env.nas / ".protonback" / "papierkorb"
+    trash = env.nas / ".backup-hub" / "papierkorb"
     for name in ("2026-11-22_11-00-00", "2026-11-24_12-00-00", "eigenes"):
         (trash / name).mkdir(parents=True)
         (trash / name / "x").write_text("x")
@@ -489,9 +489,9 @@ def test_changed_file_with_other_unicode_form_updates_the_same_cloud_file(fresh,
 
 def test_work_dir_must_not_be_a_symlink(env, tmp_path):
     (tmp_path / "fremd").mkdir()
-    (env.nas / ".protonback").symlink_to(tmp_path / "fremd")
+    (env.nas / ".backup-hub").symlink_to(tmp_path / "fremd")
     result = env.run()
-    assert result.status == "failed" and ".protonback" in result.message
+    assert result.status == "failed" and ".backup-hub" in result.message
 
 
 def test_pattern_characters_and_umlauts_travel(env, remote):

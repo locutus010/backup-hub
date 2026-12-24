@@ -40,7 +40,7 @@ class Auth:
         self._code = "".join(secrets.choice(CODE_LETTERS) for _ in range(8))
         self._failures, self._blocked_until = 0, 0.0
 
-    # Die Datei wird jedes Mal gelesen: „protonback password" ändert sie neben dem laufenden Dienst.
+    # Die Datei wird jedes Mal gelesen: „backup-hub password" ändert sie neben dem laufenden Dienst.
     def _read(self) -> dict:
         try:
             return json.loads(self.path.read_text())

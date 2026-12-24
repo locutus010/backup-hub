@@ -1,4 +1,4 @@
-# protonback
+# Backup Hub
 
 Verbindet NAS-Ordner mit Proton Drive. Läuft als Docker-Container auf dem NAS, wird im Browser bedient und nutzt die
 offizielle Proton-Drive-CLI. Es gibt zwei Arten von Jobs:
@@ -16,11 +16,11 @@ offizielle Proton-Drive-CLI. Es gibt zwei Arten von Jobs:
 
 ## Auf dem NAS einrichten (Unraid, x86-64)
 
-1. Dieses Verzeichnis aufs NAS kopieren, zum Beispiel nach `/mnt/user/appdata/protonback-src`.
+1. Dieses Verzeichnis aufs NAS kopieren, zum Beispiel nach `/mnt/user/appdata/backup-hub-src`.
 2. Im Terminal des NAS den Config-Ordner anlegen und dem Container-Benutzer geben:
 
    ```bash
-   mkdir -p /mnt/user/appdata/protonback && chown 99:100 /mnt/user/appdata/protonback
+   mkdir -p /mnt/user/appdata/backup-hub && chown 99:100 /mnt/user/appdata/backup-hub
    ```
 
 3. In `compose.yaml` unter `volumes` deine Freigaben eintragen, jede als `/nas/<Name>`. Für ein Backup genügt `:ro`
@@ -29,26 +29,26 @@ offizielle Proton-Drive-CLI. Es gibt zwei Arten von Jobs:
 4. Bauen und starten (auf Unraid mit dem Plugin „Compose Manager"):
 
    ```bash
-   cd /mnt/user/appdata/protonback-src && docker compose up -d --build
+   cd /mnt/user/appdata/backup-hub-src && docker compose up -d --build
    ```
 
 5. Den Einmalcode ablesen:
 
    ```bash
-   docker logs protonback
+   docker logs backup-hub
    ```
 
 6. `http://<NAS>:8765` öffnen, mit dem Einmalcode ein Passwort festlegen, mit Proton verbinden, den ersten Job anlegen.
 
 Zum Verbinden zeigt die Oberfläche einen Link zu Proton. Er lässt sich auf jedem Gerät öffnen.
 
-**Ohne Compose** leistet dieser Befehl dasselbe, nachdem du das Image mit `docker build -t protonback .` gebaut hast:
+**Ohne Compose** leistet dieser Befehl dasselbe, nachdem du das Image mit `docker build -t backup-hub .` gebaut hast:
 
 ```bash
-docker run -d --name protonback --restart unless-stopped --stop-timeout 120 --read-only --tmpfs /tmp \
+docker run -d --name backup-hub --restart unless-stopped --stop-timeout 120 --read-only --tmpfs /tmp \
   --cap-drop ALL --security-opt no-new-privileges:true -p 8765:8765 \
-  -v /mnt/user/appdata/protonback:/config \
-  -v /mnt/user/Fotos:/nas/Fotos:ro -v /mnt/user/Dokumente:/nas/Dokumente protonback
+  -v /mnt/user/appdata/backup-hub:/config \
+  -v /mnt/user/Fotos:/nas/Fotos:ro -v /mnt/user/Dokumente:/nas/Dokumente backup-hub
 ```
 
 **Aktualisieren:** neuen Stand aufs NAS kopieren und Schritt 4 wiederholen. Einstellungen und Index liegen in `/config`.
@@ -56,7 +56,7 @@ docker run -d --name protonback --restart unless-stopped --stop-timeout 120 --re
 **Passwort vergessen:**
 
 ```bash
-docker exec -it protonback protonback password
+docker exec -it backup-hub backup-hub password
 ```
 
 ## Sicherheit
@@ -71,11 +71,11 @@ docker exec -it protonback protonback password
 - Der erste Lauf kann Tage dauern. Du kannst ihn anhalten oder den Container neu starten, danach geht es weiter.
 - **Alte Versionen** liegen als Kopien im Ordner für alte Versionen in deinem Drive und belegen dort Platz. Je Job stellst du ein, wie
   lange sie bleiben. Danach kommen sie in den Proton-Papierkorb und zählen weiter, bis du ihn leerst.
-- Versionen gibt es ab dem ersten Lauf mit protonback, nicht rückwirkend.
+- Versionen gibt es ab dem ersten Lauf mit Backup Hub, nicht rückwirkend.
 - **Wiederherstellen** überschreibt nie. Ist der Name belegt, liegt die alte Fassung als `Brief (Stand 2026-12-19 03-00).txt`
   daneben.
 - Schlägt ein geplanter Lauf fehl, folgen bis zu drei Versuche im Abstand von zehn Minuten. Verpasste Termine holt
-  protonback einmal nach.
+  Backup Hub einmal nach.
 - Leere Ordner und Symlinks werden nicht gesichert. Umbenennen zählt als „gelöscht und neu".
 - Übersprungen und gemeldet werden Namen, die die Proton-CLI nicht annimmt: ohne gültiges UTF-8, mit Klammern wie
   `{x,y}`, mit Backslash neben `[ * ? {`.
@@ -89,7 +89,7 @@ docker exec -it protonback protonback password
 - **Beide Seiten geändert:** Die neuere Datei behält ihren Namen, die ältere liegt als `Brief (Konflikt 2026-12-23).txt`
   daneben, auf beiden Seiten.
 - **Hier gelöscht, dort geändert:** Die geänderte Datei bleibt.
-- **Papierkörbe:** Auf dem NAS liegt Gelöschtes 30 Tage unter `<ordner>/.protonback/papierkorb/` und lässt sich in der
+- **Papierkörbe:** Auf dem NAS liegt Gelöschtes 30 Tage unter `<ordner>/.backup-hub/papierkorb/` und lässt sich in der
   Oberfläche zurücklegen. In der Cloud liegt es im Proton-Papierkorb, bis du ihn leerst.
 - **Notbremse:** Bei mehr als 50 Löschungen, oder mehr als 20 % des Ordners ab 11 Löschungen, hält der Job an und zeigt die
   Liste. Gelöscht wird erst, wenn du genau diese Liste freigibst.
@@ -107,7 +107,7 @@ Unter Linux mit [uv](https://docs.astral.sh/uv/) und der [Proton Drive CLI](http
 uv tool install .
 ```
 
-Die Jobs stehen in `~/.config/protonback/config.toml`:
+Die Jobs stehen in `~/.config/backup-hub/config.toml`:
 
 ```toml
 [general]
@@ -129,13 +129,13 @@ schedule = "hourly"
 ```
 
 ```bash
-protonback backup --dry-run          # zeigen, was passieren würde
-protonback sync --job Dokumente      # einen einzelnen Job ausführen
-protonback sync --force              # angehaltene Löschungen freigeben
-PROTONBACK_NAS_ROOT=/mnt/nas protonback web   # Oberfläche und Zeitpläne auf http://127.0.0.1:8765
+backup-hub backup --dry-run          # zeigen, was passieren würde
+backup-hub sync --job Dokumente      # einen einzelnen Job ausführen
+backup-hub sync --force              # angehaltene Löschungen freigeben
+BACKUP_HUB_NAS_ROOT=/mnt/nas backup-hub web   # Oberfläche und Zeitpläne auf http://127.0.0.1:8765
 ```
 
-Zeitpläne laufen nur, solange `protonback web` läuft. Logs liegen 30 Tage unter `~/.local/state/protonback/logs/`.
+Zeitpläne laufen nur, solange `backup-hub web` läuft. Logs liegen 30 Tage unter `~/.local/state/backup-hub/logs/`.
 
 ## Entwicklung
 

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from protonback.diff import FileStat
+from backup_hub.diff import FileStat
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files (

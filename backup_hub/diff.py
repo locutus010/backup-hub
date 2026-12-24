@@ -22,7 +22,7 @@ class Diff:
     deleted: list[str] = field(default_factory=list)
 
 
-WORK_DIR = ".protonback"  # Papierkorb und Zwischenablage des Syncs
+WORK_DIR = ".backup-hub"  # Papierkorb und Zwischenablage des Syncs
 
 
 def _raise(exc: OSError) -> None:

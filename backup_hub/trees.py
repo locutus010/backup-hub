@@ -10,8 +10,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Generic, TypeVar
 
-from protonback.diff import WORK_DIR
-from protonback.proton import NotFoundError, ProtonClient
+from backup_hub.diff import WORK_DIR
+from backup_hub.proton import NotFoundError, ProtonClient
 
 
 @dataclass(frozen=True)

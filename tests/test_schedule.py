@@ -2,7 +2,7 @@ from datetime import datetime
 
 import pytest
 
-from protonback.schedule import describe, next_after, parse
+from backup_hub.schedule import describe, next_after, parse
 
 
 def at(text):

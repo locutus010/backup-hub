@@ -8,12 +8,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from protonback import config
-from protonback.config import Config, Job, kind
-from protonback.db import Database, RunLock
-from protonback.engine import Progress, RunResult, run_backup
-from protonback.proton import ProtonClient
-from protonback.syncer import SyncResult, run_sync
+from backup_hub import config
+from backup_hub.config import Config, Job, kind
+from backup_hub.db import Database, RunLock
+from backup_hub.engine import Progress, RunResult, run_backup
+from backup_hub.proton import ProtonClient
+from backup_hub.syncer import SyncResult, run_sync
 
 LOG_DAYS = 30
 LOCKS = {"backup": "run.lock", "sync": "sync.lock"}
@@ -79,7 +79,7 @@ def _finish(db: Database, run_id: int, r: Result, log: logging.Logger) -> None:
 
 
 def _logger(handlers: list[logging.Handler]) -> logging.Logger:
-    log = logging.Logger("protonback", logging.INFO)
+    log = logging.Logger("backup_hub", logging.INFO)
     for handler in handlers:
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         log.addHandler(handler)
