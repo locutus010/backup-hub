@@ -88,9 +88,12 @@ class Cloud(ABC):
 
     def nodes(self, path: str) -> list[Node]:
         """Vollständiger Inhalt eines Ordners. Lässt sich auch während langer Auflistungen anhalten."""
+        self.check_cancelled()
+        return self._nodes(path)
+
+    def check_cancelled(self) -> None:
         if self._cancel and self._cancel.is_set():
             raise Cancelled
-        return self._nodes(path)
 
     @abstractmethod
     def _nodes(self, path: str) -> list[Node]: ...

@@ -30,6 +30,7 @@ QUERY_TIMEOUT = 300
 TRANSFER_TIMEOUT = 24 * 3600
 WORKERS = 4
 BLOCK = 1024 * 1024
+CHECK_SLEEP = 2.0
 UNREADABLE = "CANNOT_DECRYPT_NAME_"
 DAV = "{DAV:}"
 
@@ -397,7 +398,16 @@ class FilenClient(Cloud):
                 raise
             except CloudError as exc:
                 failed[uid] = str(exc)
-        arrived = {node.uid for node in self._list(target)}  # manche Fehler verschluckt die CLI
+        for attempt in range(1, 4):
+            try:
+                arrived = {node.uid for node in self._list(target)}  # manche Fehler verschluckt die CLI
+                break
+            except CloudError as exc:
+                if attempt == 3:
+                    # Bestätigt hat die CLI es. Ein „gescheitert" ließe schon verschobene Fassungen aus der Versionsliste fallen.
+                    log.warning("Das Verschieben ließ sich nicht nachprüfen: %s", exc)
+                    return failed
+                time.sleep(CHECK_SLEEP * attempt)
         return {uid: failed.get(uid, "nicht am Ziel angekommen") for uid in items if uid not in arrived}
 
     def trash(self, path: str) -> None:

@@ -227,7 +227,7 @@ class FilenLogin(_Login):
 
 def _without_password(data: bytes) -> bytes:
     """Die CLI legt auch Passwort und 2FA-Code ab. Gebraucht werden sie nur zum Anmelden, danach gilt der API-Schlüssel."""
-    config = json.loads(base64.b64decode(data, validate=True))
+    config = json.loads(base64.b64decode(data.strip(), validate=True))
     if not isinstance(config, dict) or not config.get("apiKey"):
         raise ValueError
     return base64.b64encode(json.dumps({k: v for k, v in config.items()

@@ -156,6 +156,26 @@ def test_archive_moves_and_reports_what_did_not_arrive(filen_cloud, client):
     assert {"/x/b", "/x/c", "/x/d"} <= filen_cloud.files.keys()
 
 
+@pytest.mark.parametrize("broken", [1, 99])
+def test_archive_knows_what_moved_when_the_check_fails(filen_cloud, client, monkeypatch, broken):
+    """Fällt das Netz gleich nach dem Verschieben aus, müssen die alten Fassungen trotzdem in die Versionsliste."""
+    monkeypatch.setattr(filen, "CHECK_SLEEP", 0)
+    for name in "abc":
+        filen_cloud.put(f"/x/{name}", name)
+    filen_cloud.patch(refuse=["/x/b"])
+    client.ensure_folder("/archiv")
+    uids, original, left = filen_cloud.uids, client._list, [broken]
+
+    def listing(real):
+        if real == "/archiv" and left[0]:
+            left[0] -= 1
+            raise CloudError("Netz weg")
+        return original(real)
+
+    monkeypatch.setattr(client, "_list", listing)
+    assert list(client.archive_many({uids[f"/x/{n}"]: f"/x/{n}" for n in "abc"}, "/archiv")) == [uids["/x/b"]]
+
+
 def test_move_never_replaces(filen_cloud, client):
     filen_cloud.put("/x/a", "neu")
     filen_cloud.put("/y/a", "alt")

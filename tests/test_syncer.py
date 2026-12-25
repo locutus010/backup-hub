@@ -1,6 +1,7 @@
 import logging
 import os
 import shutil
+import threading
 import unicodedata
 from datetime import datetime
 
@@ -646,6 +647,19 @@ def test_filen_first_merge_compares_by_download(tmp_path, filen_cloud):
     result = env.run()
     assert counts(result) == (0, 0, 0, 0, 2, 0)
     env.settled()
+
+
+def test_comparing_by_download_can_be_stopped(tmp_path, filen_cloud, monkeypatch):
+    env, cancel, loaded = FilenEnv(tmp_path, filen_cloud), threading.Event(), []
+    for i in range(5):
+        env.write(f"f{i}", "gleich")
+        filen_cloud.put(f"{F}/f{i}", "gleich", OLD + 5)
+    original = FilenClient.download_many
+    monkeypatch.setattr(FilenClient, "download_many",
+                        lambda self, paths, folder: loaded.append(paths) or cancel.set() or original(self, paths, folder))
+    with FilenClient(cancel) as client:
+        result = run_sync(env.cfg, env.db, client, logging.getLogger("test"), now=NOW)
+    assert result.status == "stopped" and len(loaded) == 1
 
 
 def test_filen_unreadable_name_blocks_deletion(filen, filen_cloud):

@@ -101,6 +101,7 @@ class _Upload:
     kind: str  # "new" oder "changed", zugleich der Zähler in RunResult
     relpath: str
     stat: FileStat
+    before: FileStat | None = None  # was der Index zuletzt als gesichert kannte
 
     @property
     def local(self) -> Path:
@@ -156,7 +157,7 @@ def run_backup(cfg: Config, db: Database, client: Cloud, log: logging.Logger,
         d = compute_diff({rp: st for rp, st in local.items() if rp not in found}, indexed)
         deletions += [_Gone(src, rp, indexed[rp].size) for rp in d.deleted]
         uploads += [_Upload(src, "new", rp, local[rp]) for rp in d.new]
-        uploads += [_Upload(src, "changed", rp, local[rp]) for rp in d.changed]
+        uploads += [_Upload(src, "changed", rp, local[rp], indexed[rp]) for rp in d.changed]
     problem = _check_sources(cfg)
     if problem:
         return RunResult("failed", problem)
@@ -384,8 +385,10 @@ class _Run:
     def _same_content(self, up: _Upload, node: Node) -> bool:
         if node.size != up.stat.size:
             return False
-        if not self.client.info.checksums:  # dann gilt dieselbe Regel wie beim Erkennen von Änderungen auf dem NAS
-            return abs(node.mtime - up.stat.mtime_ns / 1e9) <= 1
+        if not self.client.info.checksums:
+            # Die Cloud nennt nur ganze Sekunden. Passt dort auch die Fassung von vorher, gilt sie als die alte.
+            old = up.before
+            return _same_second(node, up.stat) and not (old and old.size == node.size and _same_second(node, old))
         return bool(node.sha1) and file_sha1(up.local) == node.sha1
 
     # --- Aufräumen
@@ -410,6 +413,10 @@ class _Run:
             pass
         except CloudError as exc:
             self.log.warning("Archiv-Aufräumen übersprungen: %s", exc)
+
+
+def _same_second(node: Node, stat: FileStat) -> bool:
+    return abs(node.mtime - stat.mtime_ns / 1e9) <= 1
 
 
 def _upload_group(client: Cloud, group: list[_Upload], remote_dir: str,

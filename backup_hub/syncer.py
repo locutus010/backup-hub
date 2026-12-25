@@ -199,6 +199,7 @@ def _compare(plan: _Plan, name: str, client: Cloud) -> None:
 
 
 def _downloaded_sha1(client: Cloud, cloud_path: str) -> str:
+    client.check_cancelled()  # beim ersten Abgleich können das sehr viele Dateien sein
     with tempfile.TemporaryDirectory(prefix="backup-hub-") as folder:
         client.download_many([cloud_path], Path(folder))
         return file_sha1(next(Path(folder).iterdir()))

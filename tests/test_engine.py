@@ -523,6 +523,17 @@ def test_filen_known_file_is_not_uploaded_again(fenv, tmp_path):
     assert set(fenv.db.entries(FKEY)) == {"a.txt", "sub/b.txt"}
 
 
+def test_filen_second_change_within_a_second_is_saved(fenv):
+    """Ohne Prüfsumme sehen beide Fassungen in der Cloud gleich aus, der Index weiß es aber besser."""
+    path = fenv.src / "a.txt"
+    os.utime(path, (1700000000.2, 1700000000.2))
+    fenv.run()
+    path.write_text("HALLO")
+    os.utime(path, (1700000000.9, 1700000000.9))
+    assert fenv.run().changed == 1
+    assert fenv.remote.files[f"{FNAS}/a.txt"] == ["HALLO"] and fenv.remote.files[f"{FOLD}/a.txt"] == ["hallo"]
+
+
 def test_case_twins_first_is_saved_second_reported(fenv, caplog):
     (fenv.src / "A.txt").write_text("anderer Inhalt")
     result = fenv.run()
