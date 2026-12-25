@@ -110,7 +110,7 @@ Einstellungen und Index liegen in `/config` und bleiben erhalten. In Unraid *Upd
 docker compose pull && docker compose up -d
 ```
 
-Wer nicht automatisch die neueste Fassung will, ersetzt `latest` durch eine Version, etwa `0.2.1`. Was sich geändert hat, steht
+Wer nicht automatisch die neueste Fassung will, ersetzt `latest` durch eine Version, etwa `0.3.0`. Was sich geändert hat, steht
 unter [Releases](https://github.com/locutus010/backup-hub/releases).
 
 **Von 0.1.0 auf 0.2.0:** Die Proton-CLI steckt nicht mehr im Image. Öffne nach dem Update einmal Backup Hub und klick auf
