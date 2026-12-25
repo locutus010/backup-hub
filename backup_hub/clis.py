@@ -93,7 +93,7 @@ def binary(cloud: str) -> str:
 
 
 def name(cloud: str) -> str:
-    return f"{CLOUDS[cloud].label.split()[0]}-CLI"
+    return f"{CLOUDS[cloud].short}-CLI"
 
 
 def state(cloud: str) -> dict:

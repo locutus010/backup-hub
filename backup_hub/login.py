@@ -1,19 +1,30 @@
-"""Anmeldung bei Proton über den Link, den die CLI ausgibt, und der Stand der Verbindung."""
+"""Anmeldung bei den Anbietern und der Stand der Verbindung.
+
+Proton nennt einen Link, den der Nutzer im Browser öffnet. Filen braucht E-Mail, Passwort und je nach Konto einen 2FA-Code.
+"""
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
+from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
 from backup_hub import clis
-from backup_hub.cloud import CloudError
-from backup_hub.proton import ProtonClient
+from backup_hub.cloud import CLOUDS, CliMissing, CloudError
+from backup_hub.filen import AUTH_FILE, data_dir
+from backup_hub.providers import open_client
 
 TIMEOUT = 15 * 60
+FILEN_TIMEOUT = 90
 CHECK_EVERY = 300
+EXPIRED = "Die Zeit für die Anmeldung ist abgelaufen. Starte sie noch einmal."
+DRAFT = ".neu-"
 
 
 def _is_proton(url: str) -> bool:
@@ -22,12 +33,12 @@ def _is_proton(url: str) -> bool:
     return parts.scheme == "https" and (host == "proton.me" or host.endswith(".proton.me"))
 
 
-class Login:
-    """Führt „auth login" aus. Der Link gehört nie ins Log: Wer ihn hat, könnte sich einmischen."""
+class _Login:
+    """Eine Anmeldung zur Zeit, sie läuft im Hintergrund."""
 
     def __init__(self, on_connected: Callable[[], None] = lambda: None):
         self._lock = threading.Lock()
-        self._process: subprocess.Popen[str] | None = None
+        self._process: subprocess.Popen | None = None
         self._state = {"state": "idle", "url": None, "message": ""}
         self.on_connected = on_connected
 
@@ -35,7 +46,7 @@ class Login:
         with self._lock:
             return dict(self._state)
 
-    def _set(self, process: subprocess.Popen[str] | None, state: str, url: str | None = None,
+    def _set(self, process: subprocess.Popen | None, state: str, url: str | None = None,
              message: str = "") -> bool:
         with self._lock:
             if process is not self._process:
@@ -43,22 +54,20 @@ class Login:
             self._state = {"state": state, "url": url, "message": message}
             return True
 
-    def start(self) -> None:
-        with self._lock:
-            if self._state["state"] == "waiting":
-                return
-            try:
-                self._process = subprocess.Popen([clis.binary("proton"), "auth", "login"], stdin=subprocess.DEVNULL,
-                                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            except CloudError as exc:
-                self._state = {"state": "failed", "url": None, "message": str(exc)}
-                return
-            except OSError as exc:
-                self._state = {"state": "failed", "url": None, "message": f"Proton-CLI nicht ausführbar: {exc}"}
-                return
-            self._state = {"state": "waiting", "url": None, "message": ""}
-            process = self._process
-        threading.Thread(target=self._follow, args=(process,), daemon=True).start()
+    def _launch(self, cloud: str, arguments: list[str], **options) -> subprocess.Popen | None:
+        """Unter gehaltenem Lock. None, wenn die CLI nicht startet; der Grund steht dann im Zustand."""
+        try:
+            self._process = subprocess.Popen([clis.binary(cloud), *arguments], stdout=subprocess.PIPE,
+                                             stderr=subprocess.STDOUT, **options)
+        except CloudError as exc:
+            self._state = {"state": "failed", "url": None, "message": str(exc)}
+            return None
+        except OSError as exc:
+            self._state = {"state": "failed", "url": None,
+                           "message": f"{clis.name(cloud)} nicht ausführbar: {exc.strerror}"}
+            return None
+        self._state = {"state": "waiting", "url": None, "message": ""}
+        return self._process
 
     def cancel(self) -> None:
         with self._lock:
@@ -67,16 +76,33 @@ class Login:
         if process:
             process.terminate()
 
-    def _follow(self, process: subprocess.Popen[str]) -> None:
-        expired = threading.Event()
 
-        def expire() -> None:
-            expired.set()
-            process.terminate()
+def _time_limit(process: subprocess.Popen, seconds: float) -> tuple[threading.Timer, threading.Event]:
+    expired = threading.Event()
 
-        timer = threading.Timer(TIMEOUT, expire)
-        timer.daemon = True
-        timer.start()
+    def expire() -> None:
+        expired.set()
+        process.terminate()
+
+    timer = threading.Timer(seconds, expire)
+    timer.daemon = True
+    timer.start()
+    return timer, expired
+
+
+class ProtonLogin(_Login):
+    """Führt „auth login" aus. Der Link gehört nie ins Log: Wer ihn hat, könnte sich einmischen."""
+
+    def start(self) -> None:
+        with self._lock:
+            if self._state["state"] == "waiting":
+                return
+            process = self._launch("proton", ["auth", "login"], stdin=subprocess.DEVNULL, text=True)
+        if process:
+            threading.Thread(target=self._follow, args=(process,), daemon=True).start()
+
+    def _follow(self, process: subprocess.Popen) -> None:
+        timer, expired = _time_limit(process, TIMEOUT)
         last, foreign = "", False
         for line in process.stdout:
             found = re.search(r"https?://\S+", line)
@@ -90,7 +116,7 @@ class Login:
         code = process.wait()
         timer.cancel()
         if expired.is_set():
-            self._set(process, "failed", message="Die Zeit für die Anmeldung ist abgelaufen. Starte sie noch einmal.")
+            self._set(process, "failed", message=EXPIRED)
         elif foreign:
             self._set(process, "failed", message="Die Proton-CLI nannte einen unerwarteten Link. Aus Sicherheit "
                                                  "wird er nicht angezeigt.")
@@ -101,14 +127,97 @@ class Login:
             self._set(process, "failed", message=f"Anmeldung gescheitert: {last or f'Exit-Code {code}'}")
 
 
-class Connection:
-    """Ist Proton verbunden? Geprüft wird im Hintergrund, damit die Oberfläche nie darauf wartet."""
+class FilenLogin(_Login):
+    """Lässt die CLI eine Anmeldedatei schreiben. Die Zugangsdaten gehen nur über die Umgebung des Prozesses an sie, und
+    nichts von ihrer Ausgabe wird weitergegeben, denn darin steht die Mailadresse."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic):
-        self._clock = clock
+    def start(self, email: str, password: str, code: str = "") -> None:
+        folder = data_dir()
+        with self._lock:
+            if self._state["state"] == "waiting":
+                return
+            if not folder:
+                self._state = {"state": "failed", "url": None,
+                               "message": "Melde dich mit dem Befehl „filen“ im Terminal an."}
+                return
+            try:
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                for leftover in folder.glob(f"{DRAFT}*"):  # von einem harten Abbruch
+                    if time.time() - leftover.stat().st_mtime > 2 * FILEN_TIMEOUT:
+                        shutil.rmtree(leftover, ignore_errors=True)
+                draft = Path(tempfile.mkdtemp(dir=folder, prefix=DRAFT))
+            except OSError as exc:
+                self._state = {"state": "failed", "url": None, "message": f"{folder} ist nicht beschreibbar: {exc.strerror}"}
+                return
+            env = {k: v for k, v in os.environ.items() if not k.startswith("FILEN_")}
+            env |= {"FILEN_CLI_DATA_DIR": str(draft), "FILEN_EMAIL": email, "FILEN_PASSWORD": password}
+            if code:
+                env["FILEN_2FA_CODE"] = code
+            process = self._launch("filen", ["--skip-update", "export-auth-config"], stdin=subprocess.PIPE, cwd=draft,
+                                   env=env)
+        if process:
+            threading.Thread(target=self._follow, args=(process, draft, folder, bool(code)), daemon=True).start()
+        else:
+            shutil.rmtree(draft, ignore_errors=True)
+
+    def _follow(self, process: subprocess.Popen, draft: Path, folder: Path, with_code: bool) -> None:
+        timer, expired = _time_limit(process, FILEN_TIMEOUT)
+        try:
+            problem = self._converse(process, with_code)
+            process.terminate()
+            process.wait()
+            timer.cancel()
+            if problem is None:
+                (draft / AUTH_FILE).chmod(0o600)
+                with self._lock:
+                    if process is not self._process:
+                        return  # abgebrochen, die bisherige Anmeldung bleibt
+                    os.replace(draft / AUTH_FILE, folder / AUTH_FILE)
+        except OSError as exc:
+            problem = f"Die Anmeldung ließ sich nicht speichern: {exc.strerror}"
+        finally:
+            timer.cancel()
+            process.stdout.close()
+            shutil.rmtree(draft, ignore_errors=True)
+        if problem is None:
+            if self._set(process, "connected"):
+                self.on_connected()
+        else:
+            self._set(process, "failed", message=EXPIRED if expired.is_set() else problem)
+
+    @staticmethod
+    def _converse(process: subprocess.Popen, with_code: bool) -> str | None:
+        """Beantwortet die Rückfragen der CLI, jede erst, wenn sie erschienen ist. None = Anmeldedatei geschrieben."""
+        said, answers = "", {"to proceed:": b"I am aware of the risks\n", "export location:": b"1\n"}
+        while block := os.read(process.stdout.fileno(), 4096):
+            said += block.decode(errors="replace")
+            if "Saved auth config" in said:
+                return None
+            if "Invalid credentials!" in said:
+                return "E-Mail oder Passwort stimmt nicht."
+            if "2FA code" in said:  # so fragt sie auch nach einem falschen Code
+                return "Der 2FA-Code stimmt nicht." if with_code else "Dein Konto braucht einen 2FA-Code."
+            for question in [q for q in answers if q in said]:
+                try:
+                    process.stdin.write(answers.pop(question))
+                    process.stdin.flush()
+                except OSError:
+                    pass  # sie ist schon zu Ende, der Exit-Code sagt mehr
+        return f"Anmeldung bei Filen gescheitert (Exit-Code {process.wait()})."
+
+
+def all_logins() -> dict[str, ProtonLogin | FilenLogin]:
+    return {"proton": ProtonLogin(), "filen": FilenLogin()}
+
+
+class Connection:
+    """Ist die Cloud verbunden? Geprüft wird im Hintergrund, damit die Oberfläche nie darauf wartet."""
+
+    def __init__(self, cloud: str, clock: Callable[[], float] = time.monotonic):
+        self._cloud, self._clock = cloud, clock
         self._lock = threading.Lock()
         self._checked: float | None = None
-        self._busy = False
+        self._busy = self._again = False
         self._state = {"connected": None, "message": ""}
 
     def state(self) -> dict:
@@ -122,15 +231,22 @@ class Connection:
     def refresh(self) -> None:
         with self._lock:
             if self._busy:
+                self._again = True  # die laufende Prüfung begann vor dem Anlass für diese
                 return
             self._busy = True
         threading.Thread(target=self._check, daemon=True).start()
 
     def _check(self) -> None:
-        try:
-            connected = ProtonClient().check_session()
-            state = {"connected": connected, "message": "" if connected else "Proton ist nicht verbunden."}
-        except CloudError as exc:
-            state = {"connected": None, "message": f"Proton nicht erreichbar: {exc}"}
-        with self._lock:
-            self._state, self._checked, self._busy = state, self._clock(), False
+        name, again = CLOUDS[self._cloud].short, True
+        while again:
+            try:
+                with open_client(self._cloud) as client:
+                    connected = client.check_session()
+                state = {"connected": connected, "message": "" if connected else f"{name} ist nicht verbunden."}
+            except CliMissing as exc:
+                state = {"connected": False, "message": str(exc)}
+            except CloudError as exc:
+                state = {"connected": None, "message": f"{name} nicht erreichbar: {exc}"}
+            with self._lock:
+                again, self._again = self._again, False
+                self._state, self._checked, self._busy = state, self._clock(), again

@@ -12,7 +12,7 @@ from typing import Callable
 from backup_hub import browse, config
 from backup_hub.config import Job, Source, SyncPair
 from backup_hub.diff import WORK_DIR
-from backup_hub.login import Connection, Login
+from backup_hub.login import Connection, FilenLogin, ProtonLogin
 from backup_hub.providers import open_client
 from backup_hub.service import Service, deletions, load_config, open_db, run_summary
 from backup_hub.web.auth import SESSION_SECONDS, Auth
@@ -32,8 +32,8 @@ class ApiError(Exception):
 class App:
     service: Service
     auth: Auth
-    login: Login
-    connection: Connection
+    logins: dict[str, ProtonLogin | FilenLogin]
+    connections: dict[str, Connection]
 
 
 @dataclass
@@ -134,7 +134,7 @@ def change_password(r: Request):
 
 @route("GET", "/api/status")
 def status(r: Request):
-    return r.app.service.status() | {"proton": r.app.connection.state()}
+    return r.app.service.status() | {"proton": r.app.connections["proton"].state()}
 
 
 def _job(r: Request, old: Job | None = None) -> Job:
@@ -365,16 +365,16 @@ def change_settings(r: Request):
 
 @route("GET", "/api/proton")
 def proton(r: Request):
-    return {"connection": r.app.connection.state(), "login": r.app.login.state()}
+    return {"connection": r.app.connections["proton"].state(), "login": r.app.logins["proton"].state()}
 
 
 @route("POST", "/api/proton/login")
 def proton_login(r: Request):
-    r.app.login.start()
+    r.app.logins["proton"].start()
     return {}
 
 
 @route("POST", "/api/proton/cancel")
 def proton_cancel(r: Request):
-    r.app.login.cancel()
+    r.app.logins["proton"].cancel()
     return {}

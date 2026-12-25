@@ -8,6 +8,7 @@ from backup_hub import __main__ as cli
 from backup_hub import config, runner
 from backup_hub.config import Config, Source, SyncPair
 from backup_hub.db import Database, RunLock
+from tests.conftest import FILEN_ACCOUNT
 
 
 @pytest.fixture
@@ -220,3 +221,17 @@ def test_blocked_run_stores_deletions_as_details(pair, remote):
     deletions = json.loads(run.details)["deletions"]
     assert run.status == "failed" and len(deletions) == 12
     assert ["in der Cloud löschen", "f0"] in deletions
+
+
+@pytest.mark.parametrize("password, expected", [(FILEN_ACCOUNT["password"], 0), ("falsch", 1)])
+def test_login_command_asks_and_saves(filen_cloud, tmp_path, monkeypatch, capsys, password, expected):
+    saved = tmp_path / "filen" / ".filen-cli-auth-config"
+    saved.unlink()
+    answers = iter([password, ""])
+    monkeypatch.setattr("builtins.input", lambda prompt: FILEN_ACCOUNT["email"])
+    monkeypatch.setattr(cli.getpass, "getpass", lambda prompt: next(answers))
+    assert cli.main(["login", "filen"]) == expected
+    assert saved.exists() is (expected == 0)
+    said = capsys.readouterr()
+    assert ("verbunden" in said.out) if expected == 0 else ("Passwort stimmt nicht" in said.err)
+    assert password not in said.out + said.err

@@ -41,13 +41,19 @@ class CloudInfo:
     folds_case: bool  # gelten „Foto.jpg“ und „foto.jpg“ als derselbe Name?
     checksums: bool
 
+    @property
+    def short(self) -> str:
+        """Für Sätze: „Proton ist nicht verbunden.“"""
+        return self.label.split()[0]
+
     def fold(self, name: str) -> str:
         """Gleich für alle Schreibweisen, die der Anbieter nicht unterscheidet."""
         return name.lower() if self.folds_case else name
 
 
 CLOUDS = {info.id: info for info in (
-    CloudInfo("proton", "Proton Drive", "/my-files", "/my-files/backup/nas", "/my-files/backup/archive", folds_case=False, checksums=True),
+    CloudInfo("proton", "Proton Drive", "/my-files", "/my-files/backup/nas", "/my-files/backup/archive",
+              folds_case=False, checksums=True),
     CloudInfo("filen", "Filen", "", "/backup/nas", "/backup/archive", folds_case=True, checksums=False),
 )}
 

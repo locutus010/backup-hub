@@ -14,7 +14,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlsplit
 from backup_hub.browse import Missing, NoSpace
 from backup_hub.cloud import AuthError, CloudError, NotFoundError
 from backup_hub.config import UnknownJob
-from backup_hub.login import Connection, Login
+from backup_hub.login import Connection, FilenLogin, ProtonLogin
 from backup_hub.service import Busy, Service
 from backup_hub.web import api
 from backup_hub.web.api import ApiError, App, Request
@@ -50,10 +50,12 @@ def _static() -> dict[str, tuple[str, bytes]]:
     return found
 
 
-def create_server(host: str, port: int, service: Service, auth: Auth, login: Login) -> ThreadingHTTPServer:
-    connection = Connection()
-    login.on_connected = connection.refresh
-    app = App(service, auth, login, connection)
+def create_server(host: str, port: int, service: Service, auth: Auth,
+                  logins: dict[str, ProtonLogin | FilenLogin]) -> ThreadingHTTPServer:
+    connections = {cloud: Connection(cloud) for cloud in logins}
+    for cloud, login in logins.items():
+        login.on_connected = connections[cloud].refresh
+    app = App(service, auth, logins, connections)
     static = _static()
     shutil.rmtree(api.downloads_folder(), ignore_errors=True)  # Reste eines harten Abbruchs
     api.downloads_folder().mkdir(parents=True)

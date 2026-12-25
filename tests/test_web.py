@@ -12,7 +12,7 @@ import pytest
 from backup_hub import config
 from backup_hub.config import Config, Source, SyncPair
 from backup_hub.db import Database
-from backup_hub.login import Login
+from backup_hub.login import all_logins
 from backup_hub.service import Service
 from backup_hub.web import api, server
 from backup_hub.web.auth import Auth
@@ -70,7 +70,7 @@ def nas(tmp_path, monkeypatch):
 def fresh(nas, remote):
     """Server ohne Passwort."""
     service, auth = Service(tick_seconds=3600), Auth(config.config_dir() / "auth.json")
-    web = server.create_server("127.0.0.1", 0, service, auth, Login())
+    web = server.create_server("127.0.0.1", 0, service, auth, all_logins())
     service.start()
     threading.Thread(target=web.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     client = Client(web.server_address[1])
@@ -436,7 +436,7 @@ def test_temporary_downloads_are_removed(saved, nas):
     wait(lambda: not list(folder.iterdir()))
     (folder / "rest").mkdir()
     (folder / "rest" / "x").write_text("vom letzten Absturz")
-    server.create_server("127.0.0.1", 0, saved.service, saved.auth, Login()).server_close()
+    server.create_server("127.0.0.1", 0, saved.service, saved.auth, all_logins()).server_close()
     assert not list(folder.iterdir())
 
 
