@@ -10,6 +10,7 @@ from backup_hub import engine, syncer
 from backup_hub.config import Config, SyncPair
 from backup_hub.db import Database
 from backup_hub.cloud import CloudError
+from backup_hub.filen import FilenClient
 from backup_hub.proton import ProtonClient
 from backup_hub.syncer import run_sync
 
@@ -538,3 +539,153 @@ def test_cancelled_sync_continues_next_time(env, remote):
     assert (result.status, result.message, result.uploaded) == ("stopped", "Angehalten.", 1)
     assert env.run().uploaded == 1
     env.settled()
+
+
+# --- Filen: Kennung statt Prüfsumme, kein Unterschied zwischen Groß- und Kleinschreibung
+
+F = "/S"
+
+
+class FilenEnv(Env):
+    def __init__(self, tmp_path, remote):
+        super().__init__(tmp_path, remote)
+        self.cfg = Config(sync=[SyncPair("s", str(self.nas), F, require_mount=False, cloud="filen")])
+
+    def run(self, **kwargs):
+        with FilenClient() as client:
+            return run_sync(self.cfg, self.db, client, logging.getLogger("test"), **({"now": NOW} | kwargs))
+
+    def cloud(self):
+        return {p[len(F) + 1:]: v[-1] for p, v in self.remote.files.items() if p.startswith(F + "/")}
+
+    def cloud_folders(self):
+        return {p[len(F) + 1:] for p in self.remote.folders if p.startswith(F + "/")}
+
+    def state(self):
+        return self.db.sync_entries(syncer.pair_key(self.cfg.sync[0]))
+
+
+@pytest.fixture
+def filen(tmp_path, filen_cloud, monkeypatch):
+    monkeypatch.setattr(engine, "RETRY_SLEEP", 0.0)
+    env = FilenEnv(tmp_path, filen_cloud)
+    env.write("a.txt", "A")
+    env.write("leer.txt", "")
+    env.write("sub/b.txt", "B")
+    filen_cloud.put(f"{F}/sub/c.txt", "C", OLD)
+    result = env.run()
+    assert counts(result) == (3, 1, 0, 0, 0, 0), result.message
+    return env
+
+
+def test_filen_second_run_does_nothing(filen):
+    filen.settled({"a.txt": "A", "leer.txt": "", "sub/b.txt": "B", "sub/c.txt": "C"})
+
+
+def test_filen_changes_and_deletions_travel_both_ways(filen, filen_cloud):
+    filen.write("a.txt", "A2", NEW)
+    filen_cloud.put(f"{F}/sub/b.txt", "B2", NEW)
+    filen_cloud.drop(f"{F}/sub/c.txt")
+    (filen.nas / "leer.txt").unlink()
+    assert counts(filen.run()) == (1, 1, 1, 1, 0, 0)
+    assert f"{F}/leer.txt" in filen_cloud.trashed
+    filen.settled({"a.txt": "A2", "sub/b.txt": "B2"})
+
+
+def test_filen_conflict_keeps_both(filen, filen_cloud):
+    filen.write("a.txt", "NAS", NEW)
+    filen_cloud.put(f"{F}/a.txt", "CLOUD", OLD + 5)
+    filen.write("sub/b.txt", "NAS", OLD + 5)
+    filen_cloud.put(f"{F}/sub/b.txt", "CLOUD", NEW)
+    assert filen.run().conflicts == 2
+    filen.settled()
+    found = filen.local()
+    assert (found["a.txt"], found["a (Konflikt 2026-12-23).txt"]) == ("NAS", "CLOUD")
+    assert (found["sub/b.txt"], found["sub/b (Konflikt 2026-12-23).txt"]) == ("CLOUD", "NAS")
+
+
+def test_foreign_change_after_upload_is_noticed(filen, filen_cloud, monkeypatch):
+    """Ein anderes Gerät lädt gleich nach uns eine eigene Fassung hoch, noch bevor wir die Kennung abfragen."""
+    original = FilenClient.upload
+
+    def upload(self, local, folder):
+        original(self, local, folder)
+        filen_cloud.put(f"{F}/a.txt", "FREMD", NEW + 5)
+
+    monkeypatch.setattr(FilenClient, "upload", upload)
+    filen.write("a.txt", "EIGEN", NEW)
+    assert filen.run().uploaded == 1
+    monkeypatch.setattr(FilenClient, "upload", original)
+    assert filen.run().downloaded == 1
+    filen.settled({"a.txt": "FREMD", "leer.txt": "", "sub/b.txt": "B", "sub/c.txt": "C"})
+
+
+@pytest.mark.parametrize("names", [["a.txt"], ["a.txt", "neu.txt"]])
+def test_unconfirmed_upload_is_not_remembered(filen, monkeypatch, names):
+    before = filen.state()
+
+    def unsure(self, path, size, sha1):
+        raise CloudError("nicht bestätigt")
+
+    original = FilenClient.uploaded_mark
+    monkeypatch.setattr(FilenClient, "uploaded_mark", unsure)
+    for name in names:
+        filen.write(name, "NEU", NEW)
+    result = filen.run()
+    assert (result.uploaded, result.failed) == (0, len(names)) and filen.state() == before
+    monkeypatch.setattr(FilenClient, "uploaded_mark", original)
+    assert filen.run().conflicts == 0  # beide Seiten sind gleich, das zeigt der Vergleich
+    filen.settled()
+
+
+def test_filen_first_merge_compares_by_download(tmp_path, filen_cloud):
+    env = FilenEnv(tmp_path, filen_cloud)
+    for name, here, there in (("gleich", "X", "X"), ("anders", "X", "Y"), ("länger", "X", "YY"), ("leer", "", "")):
+        env.write(name, here)
+        filen_cloud.put(f"{F}/{name}", there, OLD + 5)
+    result = env.run()
+    assert counts(result) == (0, 0, 0, 0, 2, 0)
+    env.settled()
+
+
+def test_filen_unreadable_name_blocks_deletion(filen, filen_cloud):
+    filen_cloud.patch(undecryptable=[f"{F}/sub/b.txt"])
+    assert counts(filen.run()) == (0, 0, 0, 0, 0, 0)
+    assert "sub/b.txt" in filen.local()
+
+
+@pytest.mark.parametrize("here, there", [("X.txt", "x.txt"), ("Neu/x.txt", "neu/y.txt")])
+def test_case_twins_across_sides_are_left_alone(filen, filen_cloud, caplog, here, there):
+    filen.write(here, "NAS")
+    filen_cloud.put(f"{F}/{there}", "CLOUD", OLD)
+    before = filen.both()
+    assert counts(filen.run()) == (0, 0, 0, 0, 0, 0) and filen.both() == before
+    assert caplog.text.count("Groß- und Kleinschreibung") == 1
+
+
+def test_case_twins_on_the_nas_do_not_overwrite_each_other(filen):
+    filen.write("A.txt", "Zwilling")
+    filen.write("a.txt", "geändert", NEW)
+    before = filen.both()
+    assert counts(filen.run()) == (0, 0, 0, 0, 0, 0) and filen.both() == before
+
+
+def test_case_rename_on_nas_deletes_nothing(filen, filen_cloud):
+    os.rename(filen.nas / "a.txt", filen.nas / "A.txt")
+    os.rename(filen.nas / "sub", filen.nas / "Sub")
+    before = filen.both()
+    assert counts(filen.run()) == (0, 0, 0, 0, 0, 0) and filen.both() == before
+    filen_cloud.drop(f"{F}/a.txt")  # auf der anderen Seite genauso umbenannt
+    filen_cloud.put(f"{F}/A.txt", "A", OLD)
+    filen_cloud.drop(f"{F}/sub")
+    filen_cloud.put(f"{F}/Sub/b.txt", "B", OLD)
+    filen_cloud.put(f"{F}/Sub/c.txt", "C", OLD)
+    assert counts(filen.run()) == (0, 0, 0, 0, 0, 0)
+    filen.settled({"A.txt": "A", "leer.txt": "", "Sub/b.txt": "B", "Sub/c.txt": "C"})
+
+
+def test_case_twins_do_not_matter_for_proton(fresh):
+    fresh.write("a.txt", "1")
+    fresh.write("A.txt", "2")
+    assert fresh.run().uploaded == 2
+    fresh.settled()

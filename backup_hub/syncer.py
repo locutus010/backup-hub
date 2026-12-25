@@ -18,7 +18,7 @@ from backup_hub.db import Database, SyncState
 from backup_hub.diff import ARCHIVE_FORMAT, WORK_DIR, FileStat, file_sha1
 from backup_hub.engine import Progress
 from backup_hub.reconcile import Action, Base, decide
-from backup_hub.trees import LocalFile, RemoteFile, Tree, nfc, scan_local, walk_remote
+from backup_hub.trees import LocalFile, RemoteFile, Tree, mark_case_twins, nfc, scan_local, walk_remote
 
 MAX_DELETES = 50
 MAX_DELETE_SHARE = 0.2
@@ -157,6 +157,8 @@ def _plan(pair: SyncPair, db: Database, client: Cloud, log: logging.Logger) -> _
     for clash in (local.files.keys() & remote.folders.keys()) | (local.folders.keys() & remote.files.keys()):
         local.unclear.add(clash)
         local.notes.append(f"Auf einer Seite Datei, auf der anderen Ordner: {clash}")
+    if client.info.folds_case:
+        mark_case_twins(local, remote, client.info.label)
     for note in local.notes + remote.notes:
         log.warning("%s: ausgelassen — %s", pair.name, engine._printable(note))
 
@@ -310,14 +312,19 @@ class _Run:
                 except OSError as exc:
                     self.fail(plan, name, exc)
 
+            folder = self._cloud_place(plan, names[readable[0].relpath][0]).rsplit("/", 1)[0] if readable else ""
+
             def uploaded(up: engine._Upload) -> None:
                 name = names[up.relpath][0]
-                self._remember(plan, name, up.stat, sha1[up.relpath], sha1[up.relpath])
+                try:
+                    mark = self.client.uploaded_mark(f"{folder}/{up.local.name}", up.stat.size, sha1[up.relpath])
+                except CloudError as exc:  # nicht merken, dann vergleicht der nächste Lauf beide Seiten
+                    return self.fail(plan, name, exc)
+                self._remember(plan, name, up.stat, sha1[up.relpath], mark)
                 self.result.uploaded += 1
                 self.log.info("%s: hochgeladen: %s", plan.pair.name, name)
 
             if readable:
-                folder = self._cloud_place(plan, names[readable[0].relpath][0]).rsplit("/", 1)[0]
                 for up in engine._upload_group(self.client, readable, folder, uploaded, self.log):
                     try:
                         engine._upload(self.client, up.local, folder, self.log)
@@ -349,7 +356,8 @@ class _Run:
                 copy = Path(tmp) / cloud_name
                 shutil.copy2(source, copy)
                 engine._upload(self.client, copy, folder, self.log)
-        self._remember(plan, name, FileStat(st.st_size, st.st_mtime_ns), sha1, sha1)
+        mark = self.client.uploaded_mark(cloud_path, st.st_size, sha1)
+        self._remember(plan, name, FileStat(st.st_size, st.st_mtime_ns), sha1, mark)
 
     # --- Herunterladen
 
@@ -465,13 +473,14 @@ class _Run:
     def _conflict_name(self, plan: _Plan, name: str, relpath: str) -> tuple[str, str]:
         folder, _, _ = name.rpartition("/")
         original = Path(relpath)
-        taken = {*plan.local.files, *plan.local.folders, *plan.remote.files, *plan.remote.folders}
+        fold = self.client.info.fold
+        taken = {fold(k) for k in (*plan.local.files, *plan.local.folders, *plan.remote.files, *plan.remote.folders)}
         number = 1
         while True:
             extra = f" {number}" if number > 1 else ""
             path = original.with_name(f"{original.stem} (Konflikt {self.now:%Y-%m-%d}{extra}){original.suffix}")
             key = f"{folder}/{nfc(path.name)}" if folder else nfc(path.name)
-            if key not in taken and not plan.local.is_unclear(key) and not plan.remote.is_unclear(key) \
+            if fold(key) not in taken and not plan.local.is_unclear(key) and not plan.remote.is_unclear(key) \
                     and not os.path.lexists(plan.root / path):
                 return key, path.as_posix()
             number += 1

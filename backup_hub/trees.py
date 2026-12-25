@@ -70,6 +70,19 @@ def nfc(path: str) -> str:
     return unicodedata.normalize("NFC", path)
 
 
+def mark_case_twins(local: Tree[LocalFile], remote: Tree[RemoteFile], cloud: str) -> None:
+    """Lässt aus, was sich nur in Groß- und Kleinschreibung unterscheidet: In der Cloud ersetzte eines das andere."""
+    spellings: dict[str, set[str]] = {}
+    for tree in (local, remote):
+        for key in [*tree.files, *tree.folders]:
+            spellings.setdefault(key.lower(), set()).add(key)
+    for keys in sorted((sorted(keys) for keys in spellings.values() if len(keys) > 1), key=lambda k: k[0].count("/")):
+        if not all(local.is_unclear(key) for key in keys):  # sonst liegt es schon am Ordner darüber
+            local.notes.append(f"Unterscheidet sich nur in Groß- und Kleinschreibung, für {cloud} ist das derselbe Name: "
+                               + ", ".join(keys))
+        local.unclear.update(keys)
+
+
 def _join(folder: str, name: str) -> str:
     return f"{folder}/{name}" if folder else name
 

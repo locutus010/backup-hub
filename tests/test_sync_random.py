@@ -165,15 +165,20 @@ class FilenMemory(MemoryCloud):
         super().download_many([self.real(p) for p in paths], folder)
 
 
+TWINS = ["A.txt", "O/a.txt", "q/E.txt"]
+
+
 @pytest.mark.parametrize("seed", range(150))
-def test_random_history(tmp_path, monkeypatch, seed):
+@pytest.mark.parametrize("kind, names", [(MemoryCloud, NAMES), (FilenMemory, NAMES), (FilenMemory, NAMES + TWINS)],
+                         ids=["proton", "filen", "filen-zwillinge"])
+def test_random_history(tmp_path, monkeypatch, kind, names, seed):
     monkeypatch.setattr(engine, "RETRY_SLEEP", 0.0)
     rng, serial = random.Random(seed), itertools.count()
-    nas, cloud = tmp_path / "nas", MemoryCloud(rng)
+    nas, cloud = tmp_path / "nas", kind(rng)
     nas.mkdir()
     (nas / "anker").write_text("anker")
     db = Database(tmp_path / "index.sqlite")
-    cfg = Config(sync=[SyncPair("s", str(nas), ROOT, require_mount=False)])
+    cfg = Config(sync=[SyncPair("s", str(nas), ROOT, require_mount=False, cloud=cloud.info.id)])
     now = datetime(2026, 12, 1)
     log = logging.getLogger("random")
     log.setLevel(logging.CRITICAL)
@@ -183,7 +188,7 @@ def test_random_history(tmp_path, monkeypatch, seed):
         return found | {t for versions in [*cloud.files.values(), *cloud.trashed] for t, _ in versions}
 
     def edit():
-        name, mtime = rng.choice(NAMES), 1.7e9 + rng.randrange(10**6)
+        name, mtime = rng.choice(names), 1.7e9 + rng.randrange(10**6)
         text = rng.choice(["gleich", f"inhalt {next(serial)}"])
         path = nas / name
         match rng.randrange(5):
@@ -205,7 +210,11 @@ def test_random_history(tmp_path, monkeypatch, seed):
                  if p.is_file() and ".backup-hub" not in p.parts}
         return local, {p[len(ROOT) + 1:]: v[-1][0] for p, v in cloud.files.items()}
 
-    def check(agreed, here, there):
+    def uids():
+        """Bei Filen ist auch derselbe Inhalt, neu hochgeladen, eine Änderung. Proton zeigt sie an der Prüfsumme nicht."""
+        return {p[len(ROOT) + 1:]: uid for p, uid in getattr(cloud, "uids", {}).items() if p in cloud.files}
+
+    def check(agreed, known, here, there, uid_there):
         """Soll-Ergebnis unabhängig vom Code: Wer etwas geändert hat, setzt sich durch."""
         local, remote = sides()
         assert local == remote
@@ -213,7 +222,7 @@ def test_random_history(tmp_path, monkeypatch, seed):
             a, h, t = agreed.get(name), here.get(name), there.get(name)
             if h == a or h == t:
                 assert local.get(name) == t, name
-            elif t == a or t is None:
+            elif t is None or (t == a and uid_there.get(name) == known.get(name)):
                 assert local.get(name) == h, name
             elif h is None:
                 assert local.get(name) == t, name
@@ -221,21 +230,21 @@ def test_random_history(tmp_path, monkeypatch, seed):
                 copies = {v for k, v in local.items() if k == name or "(Konflikt" in k}
                 assert local[name] in (h, t) and {h, t} <= copies, name
 
-    agreed = None  # gemeinsamer Stand nach einem fehlerfreien Lauf
+    agreed, known = None, {}  # gemeinsamer Stand nach einem fehlerfreien Lauf, dazu die Kennungen
 
     def sync(progress=None):
-        nonlocal now, agreed
+        nonlocal now, agreed, known
         now += timedelta(minutes=1)
-        before, start = everything(), sides()
+        before, start = everything(), (*sides(), uids())
         try:
             result = run_sync(cfg, db, cloud, log, now=now, on_progress=progress)
         except KeyboardInterrupt:
             result = None
         assert before <= everything(), "Inhalt verloren"
         clean = result and result.status == "ok"
-        if clean and agreed is not None:
-            check(agreed, *start)
-        agreed = sides()[0] if clean else None
+        if clean and agreed is not None and names is NAMES:
+            check(agreed, known, *start)
+        agreed, known = sides()[0] if clean else None, uids()
         return result
 
     sync()
@@ -254,7 +263,19 @@ def test_random_history(tmp_path, monkeypatch, seed):
     assert sync().status == "ok"
     last = sync()
     local, remote = sides()
-    folders = {p.relative_to(nas).as_posix() for p in nas.rglob("*") if p.is_dir() and ".backup-hub" not in p.parts}
-    assert local == remote
-    assert folders == {p[len(ROOT) + 1:] for p in cloud.folders if p.startswith(ROOT + "/")}
     assert (last.uploaded, last.downloaded, last.deleted_local, last.deleted_remote, last.conflicts, last.failed) == (0,) * 6
+    folders = {p.relative_to(nas).as_posix() for p in nas.rglob("*") if p.is_dir() and ".backup-hub" not in p.parts}
+    cloud_folders = {p[len(ROOT) + 1:] for p in cloud.folders if p.startswith(ROOT + "/")}
+    if names is not NAMES:  # Zwillinge bleiben auf beiden Seiten, wie sie sind; alles andere muss gleich sein
+        spelled = {}
+        for name in local.keys() | remote.keys() | folders | cloud_folders:
+            parts = name.split("/")
+            for i in range(1, len(parts) + 1):
+                spelled.setdefault("/".join(parts[:i]).lower(), set()).add("/".join(parts[:i]))
+        for name in local.keys() | remote.keys():
+            parts = name.split("/")
+            if all(len(spelled["/".join(parts[:i]).lower()]) == 1 for i in range(1, len(parts) + 1)):
+                assert local.get(name) == remote.get(name), name
+        return
+    assert local == remote
+    assert folders == cloud_folders
