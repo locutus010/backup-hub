@@ -11,7 +11,7 @@ services:
     environment:
       TZ: Europe/Berlin
     volumes:
-      # Enthält die Proton-Anmeldung im Klartext: nicht als Netzwerkfreigabe anbieten.
+      # Enthält die Anmeldung bei der Cloud im Klartext: nicht als Netzwerkfreigabe anbieten.
       - /mnt/user/appdata/backup-hub:/config
       # Jede Freigabe einzeln unter /nas. Für ein Backup genügt Lesen (:ro), der Sync muss schreiben.
       # Trag nur Ordner ein, die es schon gibt: Fehlende legt Docker sonst leer an.

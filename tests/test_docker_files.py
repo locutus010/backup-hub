@@ -2,6 +2,8 @@
 import re
 from pathlib import Path
 
+from backup_hub import clis
+
 ROOT = Path(__file__).parent.parent
 DOCKERFILE = (ROOT / "Dockerfile").read_text()
 COMPOSE = (ROOT / "compose.yaml").read_text()
@@ -13,16 +15,20 @@ def test_runs_without_root():
     assert "no-new-privileges" in COMPOSE and re.search(r"cap_drop:\s*\[ALL\]", COMPOSE) and "read_only: true" in COMPOSE
 
 
-def test_cli_version_and_checksum_are_fixed():
-    assert "/cli/0.9.0/linux-x64/proton-drive" in DOCKERFILE
-    assert re.search(r"\b[0-9a-f]{128}\b", DOCKERFILE) and "sha512sum -c" in DOCKERFILE
+def test_image_contains_no_cli():
+    """Sie liegen unter /config und werden dort in fester Version mit fester Prüfsumme geladen."""
+    assert not re.search(r"proton-drive|filen-cli|^ADD|https?://(?!github.com/locutus010|127)", DOCKERFILE, re.M)
+    assert not list((ROOT / "backup_hub").glob("*LICENSE*"))
+    for release in clis.TESTED.values():
+        assert release.url.startswith("https://") and release.version in release.url
+        assert re.fullmatch("[0-9a-f]{%d}" % {"sha512": 128, "sha256": 64}[release.algorithm], release.digest)
 
 
 def test_environment_names_exist_in_code():
-    names = set(re.findall(r"\b(BACKUP_HUB_\w+|PROTON_DRIVE_CLI)=", DOCKERFILE))
-    assert names >= {"BACKUP_HUB_CONFIG_DIR", "BACKUP_HUB_STATE_DIR", "BACKUP_HUB_NAS_ROOT"}
+    names = set(re.findall(r"\b(BACKUP_HUB_\w+|PROTON_DRIVE_CLI|FILEN_CLI\w*)=", DOCKERFILE))
+    assert names >= {"FILEN_CLI_DATA_DIR", "BACKUP_HUB_CONFIG_DIR", "BACKUP_HUB_STATE_DIR", "BACKUP_HUB_NAS_ROOT"}
     assert all(f'"{name}"' in CODE for name in names)
-    assert "PROTON_DRIVE_CREDENTIALS_STORE=unsafe_file" in DOCKERFILE
+    assert "PROTON_DRIVE_CREDENTIALS_STORE=unsafe_file" in DOCKERFILE and "FILEN_CLI_DATA_DIR=/config/filen" in DOCKERFILE
 
 
 def test_port_and_health_match_the_server():
@@ -40,10 +46,6 @@ def test_compose_loads_the_published_image():
     assert "build:" not in COMPOSE  # sonst baut der Stack selbst, statt das fertige Image zu laden
 
 
-def test_image_carries_the_licence_of_the_cli():
-    assert "Copyright (c) 2025-2026 Proton AG" in (ROOT / "backup_hub" / "PROTON-CLI-LICENSE.txt").read_text()
-
-
 def test_image_is_tested_before_it_is_published():
     steps = (ROOT / ".github" / "workflows" / "image.yml").read_text()
     assert steps.index("pytest") < steps.index("smoke-image.sh") < steps.index("push: true")
@@ -53,6 +55,11 @@ def test_image_is_tested_before_it_is_published():
 def test_release_number_matches_the_package():
     package = re.search(r'^version = "(.+)"$', (ROOT / "pyproject.toml").read_text(), re.M)[1]
     assert f'"{package}"' in (ROOT / "backup_hub" / "__init__.py").read_text()
+
+
+def test_readme_names_the_tested_versions():
+    readme = (ROOT / "README.md").read_text()
+    assert all(release.version in readme for release in clis.TESTED.values())
 
 
 def test_readme_shows_the_same_stack_as_the_file():

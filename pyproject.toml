@@ -1,7 +1,7 @@
 [project]
 name = "backup-hub"
-version = "0.1.0"
-description = "NAS-Backup und Sync mit Proton Drive, im Browser bedienbar"
+version = "0.2.0"
+description = "NAS-Backup und Sync mit Proton Drive und Filen, im Browser bedienbar"
 requires-python = ">=3.12"
 dependencies = [
     "tomli-w>=1.0",

@@ -25,6 +25,7 @@ uv run pytest tests/test_diff.py -v  # eine Datei
 uv run pytest -k test_run_lock       # ein einzelner Test
 uv run backup-hub backup --dry-run   # Backup, Probelauf (auch „run")
 uv run backup-hub sync --job NAME    # ein einzelner Sync-Job
+uv run backup-hub login filen        # Anmeldung bei Filen, nur mit FILEN_CLI_DATA_DIR (im Container gesetzt)
 BACKUP_HUB_NAS_ROOT=/mnt/nas uv run backup-hub web   # Oberfläche auf http://127.0.0.1:8765
 ```
 
@@ -32,8 +33,10 @@ BACKUP_HUB_NAS_ROOT=/mnt/nas uv run backup-hub web   # Oberfläche auf http://12
 
 Backup (`plans/2026-07-12-protonback.md`), Sync (`plans/2026-12-23-sync.md`) und Weboberfläche
 (`plans/2026-12-23-web.md`, Design `specs/2026-12-23-web-design.md`) sind gebaut, alles unter `docs/superpowers/`.
+Filen als zweiter Anbieter und CLIs außerhalb des Images: `plans/2026-12-25-filen.md`, Design `specs/2026-12-25-filen-design.md`.
 Die früher geplante Terminal-Oberfläche und der systemd-Timer sind entfallen, die Weboberfläche ersetzt beide.
-Backup, Sync und Weboberfläche sind am echten Konto getestet. Offen ist der Betrieb im Container auf dem NAS.
+Backup, Sync und Weboberfläche sind am echten Proton-Konto getestet. Offen sind der Betrieb im Container auf dem NAS und alles,
+was bei Filen schreibt: Am echten Filen-Konto wurde bisher nur gelesen.
 
 **Image und Release:** `.github/workflows/image.yml` testet jeden Push auf `main` und startet das Image mit `compose.yaml`
 (`tests/smoke-image.sh`). Nach `ghcr.io/locutus010/backup-hub` kommt es nur mit einem GitHub-Release `vX.Y.Z`, dessen Nummer zu
@@ -42,7 +45,7 @@ gegen die Ausgabe des GitHub-Ereignisses nicht entfernen, denn es enthält die e
 
 ## Architektur
 
-Ein Python-Paket, ein Befehl mit Unterbefehlen: `backup` (Standard), `sync`, `web`, `password`.
+Ein Python-Paket, ein Befehl mit Unterbefehlen: `backup` (Standard), `sync`, `web`, `password`, `login`.
 Im Container läuft `backup-hub web`: HTTP-Server, Planer und Läufe in einem Prozess.
 
 Schichtung (untere Module kennen die oberen nicht):
@@ -53,8 +56,15 @@ __main__.py · web/ (server, api, auth, static)   ← Einstieg, HTTP, Oberfläch
         runner.py · browse.py         ← Lock, Log, Historie eines Laufs · Dateien und Versionen
         engine.py · syncer.py         ← ein Backup-Lauf · ein Sync-Lauf
         reconcile.py · trees.py       ← Sync: Entscheidung je Datei · Auflisten beider Seiten
-config.py  schedule.py  db.py  diff.py  proton.py  login.py
+login.py · providers.py       ← Anmeldung und Verbindung · wählt den Client eines Jobs
+proton.py · filen.py          ← je ein Client
+clis.py                       ← CLIs finden, laden, prüfen, umschalten
+cloud.py                      ← gemeinsame Schnittstelle `Cloud`, Fehler, Eigenschaften der Anbieter (`CLOUDS`)
+config.py  schedule.py  db.py  diff.py
 ```
+
+`engine`, `syncer`, `trees`, `browse` und `service` kennen nur `cloud.py`. Unterschiede der Anbieter stehen als Eigenschaft in
+`CloudInfo` (`folds_case`, `checksums`), nie als Abfrage auf den Namen. In der Oberfläche nennen nur `cloud.js` und `connect.js` Anbieter.
 
 Die Oberfläche (`web/static/`) ist HTML, CSS und JavaScript ohne Bausystem und ohne fremde Bibliotheken.
 
@@ -64,10 +74,12 @@ Gemeinsamer Zustand außerhalb des Codes:
 |---|---|---|
 | Config | `~/.config/backup-hub/config.toml` | Jobs mit Zeitplan und Aufbewahrung; daneben `auth.json` (Passwort-Hash, Sitzungen) |
 | Index | `~/.local/state/backup-hub/index.sqlite` | Tabelle `files` (Größe + mtime pro Datei) für schnelle Diffs, `runs` für Historie, `versions` für alte Fassungen, `plan_state` für Termine |
+| CLIs | `<config>/cli/<cloud>/<version>/`, Symlink `aktiv` | Von Backup Hub geladen. `PROTON_DRIVE_CLI`/`FILEN_CLI` gehen vor, PATH kommt danach |
+| Filen-Anmeldung | `$FILEN_CLI_DATA_DIR/.filen-cli-auth-config` | im Container `/config/filen`, Rechte 0600, ohne Passwort |
 | Logs | `~/.local/state/backup-hub/logs/run-<ts>.log` | ein Log pro Lauf, die Oberfläche liest mit |
 
 Backup-Strategie ist **Mirror + eigene Versionen**: Vor dem Überschreiben wird die alte Fassung in der Cloud nach
-`<archive_root>/<cloud-ordner des jobs>/JJJJ-MM-TT_HH-MM-SS/<relpfad>` kopiert, Gelöschtes dorthin verschoben. Beides steht in
+`<archive_root>/<cloud-ordner des jobs>/JJJJ-MM-TT_HH-MM-SS/<relpfad>` kopiert (bei Filen verschoben), Gelöschtes dorthin verschoben. Beides steht in
 `versions`. Auf Protons eigene Revisionen ist kein Verlass: Die CLI kann sie weder auflisten noch laden. Uploads laufen in
 Gruppen (gleicher Ordner, höchstens 50 Dateien oder 256 MB); der Index wird **nach jeder Gruppe**
 aktualisiert, und nur mit Dateien, die der JSON-Bericht der CLI als erledigt ausweist — abgebrochene Läufe (Erstupload kann Tage dauern)
@@ -80,10 +92,11 @@ nur nach nachweislich gelungener Aktion geschrieben, denn aus ihm folgen später
 ## Invarianten, die nicht gebrochen werden dürfen
 
 - **Preflight vor jeder Remote-Änderung.** Fehlt ein Mount (`os.path.ismount`) oder ist die
-  Proton-Session abgelaufen, bricht der Lauf ab, *bevor* irgendetwas archiviert oder gelöscht wird.
+  Anmeldung bei der Cloud abgelaufen, bricht der Lauf ab, *bevor* irgendetwas archiviert oder gelöscht wird.
   Ein leerer Mount darf nie als „alles gelöscht" durchgehen, ein nicht lesbarer Ordner auch nicht.
 - **Kein Löschen und kein Überschreiben ohne Archiv (Backup).** Schlägt Kopieren oder Verschieben ins Archiv fehl, bleiben
-  Datei und Indexeintrag stehen, und die neue Fassung wird nicht hochgeladen. `filesystem delete` und `empty-trash` ruft das Tool nie auf.
+  Datei und Indexeintrag stehen, und die neue Fassung wird nicht hochgeladen. `filesystem delete` und `empty-trash` ruft das Tool nie auf, bei Filen nie
+  `rm --no-trash`, `trash delete` und `trash empty`.
 - **Sync: Unklar ist nicht gelöscht.** Eine unvollständige Auflistung, ein leerer oder ausgehängter Ordner
   bricht den Lauf ab. Gelöscht wird nur über Papierkörbe und nur, was auf der anderen Seite unverändert ist.
   Änderungen an `reconcile.py`, `syncer.py` oder `trees.py` immer auch gegen `tests/test_sync_random.py` prüfen.
@@ -92,12 +105,17 @@ nur nach nachweislich gelungener Aktion geschrieben, denn aus ihm folgen später
 - **Wiederherstellen überschreibt nie** und verlässt den Job-Ordner nicht, auch nicht über Symlinks (`browse.py`).
 - **Web:** Jede Adresse außer den öffentlichen in `api.ROUTES` verlangt eine Sitzung, jede Änderung einen passenden `Origin`.
   Dateinamen kommen nur als Textknoten in die Seite, kein `innerHTML`, nichts von fremden Servern (`tests/test_static.py`).
-- **Tests brauchen nie ein echtes Proton-Konto.** Die CLI wird durch das ausführbare Fake-Skript
-  `tests/fakes/proton-drive` ersetzt (Remote-Zustand als JSON in `$FAKE_REMOTE`).
+- **Kein Gemerktes ohne Beleg (Sync).** Nach einem Upload zählt nur `Cloud.uploaded_mark`, nie eine spätere Auflistung: Dort könnte
+  schon die Fassung eines anderen Geräts stehen, und die eigene würde sie beim nächsten Lauf überschreiben.
+- **Geladene CLIs werden erst nach Prüfsumme und Probestart aktiv.** Eine neueste Version wird nur so geladen, wie sie angezeigt wurde.
+- **Zugangsdaten von Filen** gehen nur über die Umgebung des Prozesses an die CLI, nie in Argumente, Logs oder Meldungen. Rohausgabe der
+  CLI wird nie weitergegeben, sie enthält die Mailadresse.
+- **Tests brauchen nie ein echtes Konto und kein Internet.** Die CLIs werden durch die ausführbaren Fake-Skripte
+  `tests/fakes/proton-drive` und `tests/fakes/filen` ersetzt (Remote-Zustand als JSON in `$FAKE_REMOTE` und `$FAKE_FILEN`).
 - **Alle Pfade sind per Env übersteuerbar**, damit Tests isoliert bleiben:
-  `BACKUP_HUB_CONFIG_DIR`, `BACKUP_HUB_STATE_DIR`, `BACKUP_HUB_NAS_ROOT`, `PROTON_DRIVE_CLI`.
-- **`proton.py` isoliert die CLI-Syntax.** Weicht die reale CLI ab, ändern sich nur die
-  Argumentlisten dort — die Methodensignaturen aus Task 7 bleiben stabil.
+  `BACKUP_HUB_CONFIG_DIR`, `BACKUP_HUB_STATE_DIR`, `BACKUP_HUB_NAS_ROOT`, `PROTON_DRIVE_CLI`, `FILEN_CLI`,
+  `FILEN_CLI_DATA_DIR`.
+- **`proton.py` und `filen.py` isolieren die CLIs.** Weicht eine reale CLI ab, ändert sich nur die Datei dort, `Cloud` bleibt stabil.
 - **SQLite im WAL-Modus**, jede Anfrage öffnet ihre eigene Verbindung. Läufe serialisiert der `RunLock` (fcntl-Datei-Lock).
 
 ## Proton-Drive-CLI — verifizierte Eigenheiten
@@ -118,6 +136,18 @@ Belegt in `docs/proton-cli-findings.md` (CLI 0.9.0, oberer Abschnitt ist maßgeb
 - **Download macht aus `" \ : ? < > | *` im Namen `_`.** `download_many` stellt den Namen wieder her.
 - Lokale Pfade mit `[ * ? {` sind Suchmuster; `literal_path` in `proton.py` maskiert sie.
 
+## Filen-CLI — verifizierte Eigenheiten
+
+Belegt in `docs/filen-cli-findings.md` (CLI 0.0.36). Benutzt wird ihr WebDAV-Server auf `127.0.0.1`, je Client ein eigener Prozess:
+
+- Immer mit `--skip-update`. Ohne Anmeldung wartet die CLI endlos, deshalb erst die Anmeldedatei prüfen.
+- `getetag` ist die Kennung der Fassung: neu bei jedem Upload, gleich nach `MOVE`. Prüfsummen gibt es nicht.
+- `PROPFIND` mit `Depth: 1` ist aktuell, mit `Depth: 0` kommt die Antwort aus dem Speicher des Servers.
+- `PUT` ohne Inhalt meldet Erfolg, lädt aber nichts hoch; leere Dateien gehen über `filen upload`.
+- `COPY` lädt alles herunter und wieder hoch, deshalb `MOVE`. Ein belegtes Ziel antwortet 403.
+- Namen gelten ohne Groß- und Kleinschreibung, die Pfadsuche des Servers unterscheidet trotzdem.
+- Die Anmeldedatei der CLI enthält das Passwort im Klartext; `login.py` entfernt es.
+
 ## Konventionen
 
 - **UI-Texte, Logmeldungen und Fehlermeldungen auf Deutsch, Code-Bezeichner auf Englisch.**
@@ -125,5 +155,5 @@ Belegt in `docs/proton-cli-findings.md` (CLI 0.9.0, oberer Abschnitt ist maßgeb
   **Kein `Co-Authored-By`-Trailer**, der Nutzer hat ihn ausdrücklich abbestellt.
 - Runtime-Abhängigkeiten bewusst minimal: nur `tomli-w`; dev nur `pytest`.
   Nichts ohne Rückfrage hinzufügen.
-- Bewusst ausgeschlossen (YAGNI, siehe Spec): mehrere Benutzer oder Konten, eigenes HTTPS,
+- Bewusst ausgeschlossen (YAGNI, siehe Spec): mehrere Benutzer oder mehrere Konten je Anbieter, eigenes HTTPS,
   Deduplizierung/Chunking, clientseitige Zusatzverschlüsselung.

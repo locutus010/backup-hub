@@ -1,8 +1,8 @@
 # Backup Hub
 
-Verbindet NAS-Ordner mit Proton Drive. Läuft als Docker-Container auf dem NAS, wird im Browser bedient und nutzt die
-offizielle Proton-Drive-CLI. Backup Hub selbst ist ein privates Projekt, kein offizielles Programm von Proton, und wird von
-Proton nicht unterstützt.
+Verbindet NAS-Ordner mit Proton Drive oder Filen, je Job wählbar. Läuft als Docker-Container auf dem NAS, wird im Browser
+bedient und nutzt die offiziellen CLIs beider Anbieter. Backup Hub selbst ist ein privates Projekt, kein offizielles Programm
+von Proton oder Filen, und wird von beiden nicht unterstützt.
 
 Es gibt zwei Arten von Jobs:
 
@@ -20,7 +20,7 @@ Es gibt zwei Arten von Jobs:
 ## Auf dem NAS einrichten
 
 Das fertige Image liegt unter `ghcr.io/locutus010/backup-hub`, du musst nichts selbst bauen. Es läuft auf x86-64-Prozessoren
-mit AVX2, denn das verlangt die Proton-CLI. Ob dein NAS das kann, zeigt dieser Befehl im Terminal des NAS; er muss „AVX2
+mit AVX2, denn das verlangen beide CLIs. Ob dein NAS das kann, zeigt dieser Befehl im Terminal des NAS; er muss „AVX2
 vorhanden" ausgeben:
 
 ```bash
@@ -87,9 +87,19 @@ So wird daraus ein Stack:
    ```
 
 2. `http://<NAS>:8765` öffnen und mit dem Einmalcode ein Passwort festlegen.
-3. Mit Proton verbinden. Die Oberfläche zeigt dafür einen Link, der sich auf jedem Gerät öffnen lässt. Dein
-   Proton-Passwort gibst du nur bei Proton selbst ein.
-4. Den ersten Job anlegen, am besten mit einem kleinen Ordner, und mit „Prüfen" ansehen, was er tun würde.
+3. Unter *Einstellungen* beim gewünschten Anbieter die CLI laden. Sie kommt direkt vom Anbieter, wird geprüft und liegt
+   danach unter `/config/cli`. Getestet ist Backup Hub mit Proton-CLI 0.9.0 und Filen-CLI 0.0.36.
+4. Verbinden:
+   - **Proton Drive:** Die Oberfläche zeigt einen Link, der sich auf jedem Gerät öffnen lässt. Dein Proton-Passwort gibst du
+     nur bei Proton selbst ein.
+   - **Filen:** E-Mail, Passwort und je nach Konto den 2FA-Code eingeben. Ohne HTTPS geht das unverschlüsselt durch dein
+     Heimnetz. Sicherer ist das Terminal des NAS:
+
+     ```bash
+     docker exec -it backup-hub backup-hub login filen
+     ```
+
+5. Den ersten Job anlegen, am besten mit einem kleinen Ordner, und mit „Prüfen" ansehen, was er tun würde.
 
 ### Aktualisieren
 
@@ -100,15 +110,23 @@ Einstellungen und Index liegen in `/config` und bleiben erhalten. In Unraid *Upd
 docker compose pull && docker compose up -d
 ```
 
-Wer nicht automatisch die neueste Fassung will, ersetzt `latest` durch eine Version, etwa `0.1.0`. Was sich geändert hat, steht
+Wer nicht automatisch die neueste Fassung will, ersetzt `latest` durch eine Version, etwa `0.2.0`. Was sich geändert hat, steht
 unter [Releases](https://github.com/locutus010/backup-hub/releases).
+
+**Von 0.1.0 auf 0.2.0:** Die Proton-CLI steckt nicht mehr im Image. Öffne nach dem Update einmal Backup Hub und klick auf
+„Proton-CLI 0.9.0 laden". Bis dahin laufen keine Jobs. Anmeldung, Jobs und Versionen bleiben erhalten.
+
+**CLIs** aktualisierst du getrennt davon unter *Einstellungen*. Die vorige Version bleibt liegen, du kannst also zurückwechseln.
 
 ### Wenn etwas nicht geht
 
 | Anzeige | Abhilfe |
 |---|---|
 | Log: `/config ist nicht beschreibbar` | Schritt 1 wiederholen, notfalls mit `chown -R` |
-| Log: `Illegal instruction` | Der Prozessor hat kein AVX2 |
+| CLI ist noch nicht geladen | *Einstellungen*, dort beim Anbieter laden |
+| CLI startet nicht, „braucht AVX2" | Der Prozessor hat kein AVX2 |
+| „Der Config-Ordner erlaubt keine Programme" | `/config` liegt auf einem Laufwerk mit `noexec`, nimm einen anderen Ordner |
+| Filen: „Dein Konto braucht einen 2FA-Code" | Den aktuellen Code aus deiner Authenticator-App mit eingeben |
 | `port is already allocated` | Links den Port ändern, etwa `"8766:8765"` |
 | Job: Ordner nicht eingebunden oder leer | Pfad links vom Doppelpunkt prüfen, danach den Stack neu starten |
 
@@ -120,27 +138,28 @@ docker exec -it backup-hub backup-hub password
 
 ## Sicherheit
 
-- **Die Proton-Anmeldung liegt unverschlüsselt im Config-Ordner.** Wer ihn lesen kann, kommt an dein ganzes Drive. Gib ihn
-  nicht als Netzwerkfreigabe frei und nimm ihn in kein unverschlüsseltes Backup auf.
+- **Die Anmeldungen liegen unverschlüsselt im Config-Ordner.** Wer ihn lesen kann, kommt an alles in deiner Cloud. Gib ihn
+  nicht als Netzwerkfreigabe frei und nimm ihn in kein unverschlüsseltes Backup auf. Dein Filen-Passwort selbst wird nicht
+  gespeichert, wohl aber der Schlüssel zu deinen Dateien.
 - **Nur fürs Heimnetz.** Die Oberfläche spricht HTTP ohne Verschlüsselung. Leite den Port nicht ins Internet weiter; von
   unterwegs geht es über ein VPN oder einen Reverse-Proxy mit HTTPS.
 
 ## So arbeitet das Backup
 
 - Der erste Lauf kann Tage dauern. Du kannst ihn anhalten oder den Container neu starten, danach geht es weiter.
-- **Alte Versionen** liegen als Kopien im Ordner für alte Versionen in deinem Drive und belegen dort Platz. Je Job stellst du ein, wie
-  lange sie bleiben. Danach kommen sie in den Proton-Papierkorb und zählen weiter, bis du ihn leerst.
+- **Alte Versionen** liegen im Ordner für alte Versionen in deiner Cloud und belegen dort Platz. Je Job stellst du ein, wie
+  lange sie bleiben. Danach kommen sie in den Papierkorb der Cloud und zählen weiter, bis er geleert wird.
 - Versionen gibt es ab dem ersten Lauf mit Backup Hub, nicht rückwirkend.
 - **Wiederherstellen** überschreibt nie. Ist der Name belegt, liegt die alte Fassung als `Brief (Stand 2026-12-19 03-00).txt`
   daneben.
 - Schlägt ein geplanter Lauf fehl, folgen bis zu drei Versuche im Abstand von zehn Minuten. Verpasste Termine holt
   Backup Hub einmal nach.
 - Leere Ordner und Symlinks werden nicht gesichert. Umbenennen zählt als „gelöscht und neu".
-- Übersprungen und gemeldet werden Namen, die die Proton-CLI nicht annimmt: ohne gültiges UTF-8, mit Klammern wie
+- Übersprungen und gemeldet werden bei Proton Namen, die dessen CLI nicht annimmt: ohne gültiges UTF-8, mit Klammern wie
   `{x,y}`, mit Backslash neben `[ * ? {`.
 - Ist ein früher gefüllter Ordner plötzlich leer oder nicht eingebunden, bricht der Lauf ab, ohne etwas zu ändern.
 - Geht der Index in `/config/state` verloren, vergleicht der nächste Lauf alle Dateien neu; Gleiches wird nicht noch einmal
-  hochgeladen. Die Liste der alten Versionen ist dann weg, die Kopien selbst liegen weiter im Drive.
+  hochgeladen. Die Liste der alten Versionen ist dann weg, die Kopien selbst liegen weiter in der Cloud.
 
 ## So arbeitet der Sync
 
@@ -149,18 +168,30 @@ docker exec -it backup-hub backup-hub password
   daneben, auf beiden Seiten.
 - **Hier gelöscht, dort geändert:** Die geänderte Datei bleibt.
 - **Papierkörbe:** Auf dem NAS liegt Gelöschtes 30 Tage unter `<ordner>/.backup-hub/papierkorb/` und lässt sich in der
-  Oberfläche zurücklegen. In der Cloud liegt es im Proton-Papierkorb, bis du ihn leerst.
+  Oberfläche zurücklegen. In der Cloud liegt es in deren Papierkorb, bis er geleert wird.
 - **Notbremse:** Bei mehr als 50 Löschungen, oder mehr als 20 % des Ordners ab 11 Löschungen, hält der Job an und zeigt die
   Liste. Gelöscht wird erst, wenn du genau diese Liste freigibst.
 - **Eine Seite ganz leer:** Der Lauf bricht immer ab. Willst du einen Ordner wirklich leeren, tu es auf beiden Seiten.
-- **Dauer:** Der Sync geht jedes Mal alle Cloud-Ordner durch, etwa 11 Minuten bei 1.000 Ordnern.
+- **Dauer:** Der Sync geht jedes Mal alle Cloud-Ordner durch, bei Proton etwa 11 Minuten je
+  1.000 Ordner, bei Filen nach ersten Messungen etwa 2 bis 3 Minuten.
 - **Ausgelassen und im Log genannt** werden Symlinks, Proton Docs und Sheets, nicht lesbare Namen und Namen, die auf einer
   Seite Datei und auf der anderen Ordner sind.
 
+## Was bei Filen anders ist
+
+- **Groß- und Kleinschreibung:** Für Filen sind `Foto.jpg` und `foto.jpg` im selben Ordner dieselbe Datei. Liegen auf dem NAS
+  beide, sichert das Backup eine davon und meldet die andere als Fehler. Der Sync lässt beide aus und nennt sie im Log.
+- **Alte Versionen:** Die bisherige Datei zieht ins Archiv um, dann kommt die neue. Scheitert der Upload dazwischen, liegt sie
+  bis zum nächsten Lauf nur im Archiv.
+- **Prüfung:** Filen nennt keine Prüfsummen. Ob eine Datei schon in der Cloud ist, erkennt das Backup an Größe und
+  Änderungsdatum, der Sync lädt sie im Zweifel zum Vergleich herunter.
+- **Cloud wechseln:** Ein Job bleibt bei seinem Anbieter. Für den anderen legst du einen neuen Job an.
+
 ## Ohne Docker, im Terminal
 
-Unter Linux mit [uv](https://docs.astral.sh/uv/) und der [Proton Drive CLI](https://proton.me/support/drive-cli) 0.9.0
-(angemeldet mit `proton-drive auth login`):
+Unter Linux mit [uv](https://docs.astral.sh/uv/) und der CLI deines Anbieters: der
+[Proton Drive CLI](https://proton.me/support/drive-cli) (angemeldet mit `proton-drive auth login`) oder der
+[Filen CLI](https://github.com/FilenCloudDienste/filen-cli) (`filen` starten, anmelden und angemeldet bleiben):
 
 ```bash
 uv tool install .
@@ -173,12 +204,17 @@ Die Jobs stehen in `~/.config/backup-hub/config.toml`:
 remote_root = "/my-files/backup/nas"
 archive_root = "/my-files/backup/archive"
 
+[filen]                           # dasselbe für Jobs mit Filen
+remote_root = "/backup/nas"
+archive_root = "/backup/archive"
+
 [[sources]]                       # Backup
 name = "Fotos"
 local_path = "/mnt/nas/fotos"     # muss ein Mount sein, sonst require_mount = false
 remote_path = "fotos"             # unterhalb von remote_root
 schedule = "daily 03:00"          # manual, hourly, daily HH:MM, weekly 0-6 HH:MM (0 = Montag)
 keep_days = 90                    # 0 = unbegrenzt
+cloud = "proton"                  # oder "filen"
 
 [[sync]]
 name = "Dokumente"
@@ -211,9 +247,11 @@ docker build -t ghcr.io/locutus010/backup-hub:latest .
 GitHub testet jeden Stand auf `main` und startet das Image dabei mit der `compose.yaml`. Veröffentlicht wird es nur mit einem
 Release: Version in `pyproject.toml` und `backup_hub/__init__.py` erhöhen, pushen, Release `vX.Y.Z` anlegen.
 
-Die Tests brauchen kein Proton-Konto. Design und Pläne liegen unter `docs/superpowers/`.
+Die Tests brauchen kein Konto. Design und Pläne liegen unter `docs/superpowers/`.
 
 ## Fremde Bestandteile
 
-Das Image enthält die unveränderte [Proton Drive CLI](https://github.com/ProtonDriveApps/sdk) (MIT-Lizenz, © Proton AG) und die
-Schrift Schibsted Grotesk (SIL Open Font License). Die Lizenztexte liegen bei.
+Das Image enthält die Schrift Schibsted Grotesk (SIL Open Font License, Text liegt bei). Die
+[Proton Drive CLI](https://github.com/ProtonDriveApps/sdk) (MIT-Lizenz) und die
+[Filen CLI](https://github.com/FilenCloudDienste/filen-cli) (AGPL-3.0) sind nicht enthalten, Backup Hub lädt sie unverändert von
+den Anbietern.
