@@ -55,6 +55,8 @@ def isolated_env(tmp_path, monkeypatch):
         monkeypatch.setenv(f"BACKUP_HUB_{name}_DIR", str(tmp_path / name.lower()))
     monkeypatch.delenv("BACKUP_HUB_NAS_ROOT", raising=False)
     monkeypatch.setenv("PROTON_DRIVE_CLI", FAKE)
+    # Ohne diese Zeile fände die Suche die echte, angemeldete CLI dieses Rechners.
+    monkeypatch.setenv("FILEN_CLI", str(tmp_path / "keine-filen-cli"))
 
 
 @pytest.fixture

@@ -12,10 +12,10 @@ from typing import Callable
 
 from backup_hub import config, schedule
 from backup_hub.cloud import Cancelled
-from backup_hub.config import Config, Job, kind
+from backup_hub.config import Config, Job, Roots, kind
 from backup_hub.db import AlreadyRunning, Database, PlanState, RunLock, RunRow
 from backup_hub.engine import Progress
-from backup_hub.proton import ProtonClient
+from backup_hub.providers import open_client
 from backup_hub.runner import LOCKS, execute_job
 
 RETRIES = 3
@@ -193,9 +193,9 @@ class Service:
             self._checks.pop(job.id, None)
             self._errors.pop(job.id, None)
 
-        with closing(open_db()) as db:
+        with closing(open_db()) as db, open_client(job.cloud, order.cancel) as client:
             try:
-                result = execute_job(cfg, job, db, ProtonClient(cancel=order.cancel), dry_run=order.check,
+                result = execute_job(cfg, job, db, client, dry_run=order.check,
                                      approved=order.approved, on_start=started, on_progress=progress)
             except Cancelled:
                 return
@@ -262,6 +262,8 @@ class Service:
             cfg = load_config()
             if not new and kind(cfg.job(job.id)) != kind(job):
                 raise ValueError("Die Art eines Jobs lässt sich nicht ändern. Leg dafür einen neuen an.")
+            if not new and cfg.job(job.id).cloud != job.cloud:
+                raise ValueError("Die Cloud eines Jobs lässt sich nicht ändern. Leg dafür einen neuen an.")
             jobs = cfg.sources if kind(job) == "backup" else cfg.sync
             if new:
                 jobs.append(job)
@@ -284,9 +286,14 @@ class Service:
             with closing(open_db()) as db:
                 db.drop_job(job_id)
 
-    def update_settings(self, remote_root: str, archive_root: str) -> None:
+    def update_settings(self, cloud: str, backups: str, archive: str) -> None:
         with self._cond:
-            config.save(replace(load_config(), remote_root=remote_root, archive_root=archive_root))
+            cfg = load_config()
+            if cloud == "filen":
+                cfg.filen = Roots(backups, archive)
+            else:
+                cfg.remote_root, cfg.archive_root = backups, archive
+            config.save(cfg)
 
     # --- Anzeigen
 

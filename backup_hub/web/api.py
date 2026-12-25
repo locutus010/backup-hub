@@ -13,7 +13,7 @@ from backup_hub import browse, config
 from backup_hub.config import Job, Source, SyncPair
 from backup_hub.diff import WORK_DIR
 from backup_hub.login import Connection, Login
-from backup_hub.proton import ProtonClient
+from backup_hub.providers import open_client
 from backup_hub.service import Service, deletions, load_config, open_db, run_summary
 from backup_hub.web.auth import SESSION_SECONDS, Auth
 
@@ -253,8 +253,9 @@ def downloads_folder() -> Path:
 
 def _files(r: Request, action: Callable, *args):
     cfg = load_config()
-    with closing(open_db()) as db:
-        return action(cfg, cfg.job(r.params["id"]), db, ProtonClient(), *args)
+    job = cfg.job(r.params["id"])
+    with closing(open_db()) as db, open_client(job.cloud) as client:
+        return action(cfg, job, db, client, *args)
 
 
 def _sync_job(r: Request) -> SyncPair:
@@ -340,8 +341,9 @@ def cloud_folders(r: Request):
     parts = path.split("/")
     if parts[:2] != ["", "my-files"] or {"", ".", ".."} & set(parts[1:]):
         raise ApiError(400, "Dieser Ordner liegt nicht unter /my-files.")
-    names = sorted((n.name for n in ProtonClient().nodes(path) if n.kind == "folder" and n.name and "/" not in n.name),
-                   key=str.casefold)
+    with open_client("proton") as client:
+        names = sorted((n.name for n in client.nodes(path) if n.kind == "folder" and n.name and "/" not in n.name),
+                       key=str.casefold)
     return {"path": path, "parent": path.rsplit("/", 1)[0] if len(parts) > 2 else None,
             "folders": [{"name": n, "path": f"{path}/{n}"} for n in names]}
 
@@ -357,7 +359,7 @@ def settings(r: Request):
 
 @route("PUT", "/api/settings")
 def change_settings(r: Request):
-    r.app.service.update_settings(r.text("remote_root").rstrip("/"), r.text("archive_root").rstrip("/"))
+    r.app.service.update_settings("proton", r.text("remote_root").rstrip("/"), r.text("archive_root").rstrip("/"))
     return settings(r)
 
 

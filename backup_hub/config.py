@@ -10,6 +10,7 @@ from pathlib import Path
 import tomli_w
 
 from backup_hub import schedule as schedules
+from backup_hub.cloud import CLOUDS
 
 
 def config_dir() -> Path:
@@ -49,6 +50,7 @@ class Source:
     schedule: str = "manual"
     paused: bool = False
     keep_days: int = 90  # Aufbewahrung alter Versionen, 0 = unbegrenzt
+    cloud: str = "proton"  # Schlüssel aus CLOUDS, nach dem Anlegen fest
 
     def __post_init__(self) -> None:
         self.id = self.id or _derived_id("backup", self.name)
@@ -58,11 +60,12 @@ class Source:
 class SyncPair:
     name: str
     local_path: str
-    remote_path: str  # voller Cloud-Pfad unter /my-files/
+    remote_path: str  # voller Cloud-Pfad
     require_mount: bool = True
     id: str = ""
     schedule: str = "manual"
     paused: bool = False
+    cloud: str = "proton"
 
     def __post_init__(self) -> None:
         self.id = self.id or _derived_id("sync", self.name)
@@ -75,17 +78,28 @@ def kind(job: Job) -> str:
     return "backup" if isinstance(job, Source) else "sync"
 
 
+@dataclass(frozen=True)
+class Roots:
+    """Wo Backups und alte Versionen eines Anbieters liegen."""
+
+    backups: str
+    archive: str
+
+
 @dataclass
 class Config:
-    # Reale Proton-Drive-Wurzel ist /my-files (siehe docs/proton-cli-findings.md)
-    remote_root: str = "/my-files/backup/nas"
-    archive_root: str = "/my-files/backup/archive"
+    remote_root: str = CLOUDS["proton"].backups  # diese beiden gelten für Proton
+    archive_root: str = CLOUDS["proton"].archive
+    filen: Roots = Roots(CLOUDS["filen"].backups, CLOUDS["filen"].archive)
     sources: list[Source] = field(default_factory=list)
     sync: list[SyncPair] = field(default_factory=list)
 
     @property
     def jobs(self) -> list[Job]:
         return [*self.sources, *self.sync]
+
+    def roots(self, cloud: str) -> Roots:
+        return self.filen if cloud == "filen" else Roots(self.remote_root, self.archive_root)
 
     def job(self, job_id: str) -> Job:
         for job in self.jobs:
@@ -105,16 +119,21 @@ def load(path: Path | None = None) -> Config:
         return Config()
     data = tomllib.loads(path.read_text())
     general = data.get("general", {})
+    filen = data.get("filen", {})
     keep_days = int(general.get("archive_keep_days", Source.keep_days))  # früher für alle gemeinsam
     return Config(
         remote_root=general.get("remote_root", Config.remote_root),
         archive_root=general.get("archive_root", Config.archive_root),
+        filen=Roots(filen.get("remote_root", Config.filen.backups), filen.get("archive_root", Config.filen.archive)),
         sources=[Source(**({"keep_days": keep_days} | s)) for s in data.get("sources", [])],
         sync=[SyncPair(**s) for s in data.get("sync", [])],
     )
 
 
 def validate(cfg: Config) -> None:
+    for job in cfg.jobs:
+        if job.cloud not in CLOUDS:
+            raise ValueError(f"Unbekannte Cloud: {job.cloud}")
     names = [s.name for s in cfg.sources]
     if len(names) != len(set(names)):
         raise ValueError("Quellen-Namen müssen eindeutig sein.")
@@ -123,11 +142,9 @@ def validate(cfg: Config) -> None:
             raise ValueError("Quelle unvollständig: Name, lokaler Pfad und Remote-Pfad sind Pflicht.")
         if not _plain(s.remote_path.strip("/")):
             raise ValueError(f"Cloud-Ordner ungültig: {s.remote_path}")
-    for root in (cfg.remote_root, cfg.archive_root):
-        if not root.startswith("/my-files/") or not _plain(root[1:]):
-            raise ValueError(f"Cloud-Pfad muss unter /my-files/ liegen: {root}")
-    targets = [f"{cfg.remote_root.rstrip('/')}/{s.remote_path.strip('/')}/" for s in cfg.sources]
-    targets.append(cfg.archive_root.rstrip("/") + "/")
+    for cloud in CLOUDS:
+        _check_cloud_path(cloud, cfg.roots(cloud).backups)
+        _check_cloud_path(cloud, cfg.roots(cloud).archive)
     for job in cfg.jobs:
         schedules.parse(job.schedule)
     if any(s.keep_days < 0 for s in cfg.sources):
@@ -135,7 +152,18 @@ def validate(cfg: Config) -> None:
     _validate_sync(cfg.sync)
     if len({job.id for job in cfg.jobs}) != len(cfg.jobs):
         raise ValueError("Zwei Jobs haben dieselbe Kennung.")
-    _no_overlap("Cloud-Pfade", targets + [p.remote_path.rstrip("/") + "/" for p in cfg.sync])
+    for cloud, info in CLOUDS.items():
+        roots = cfg.roots(cloud)
+        paths = [f"{roots.backups.rstrip('/')}/{s.remote_path.strip('/')}/" for s in cfg.sources if s.cloud == cloud]
+        paths += [roots.archive.rstrip("/") + "/"]
+        paths += [p.remote_path.rstrip("/") + "/" for p in cfg.sync if p.cloud == cloud]
+        _no_overlap("Cloud-Pfade", paths, info.folds_case)
+
+
+def _check_cloud_path(cloud: str, path: str) -> None:
+    root = CLOUDS[cloud].root + "/"
+    if not path.startswith(root) or not _plain(path[1:]) or not path[len(root):].strip("/"):
+        raise ValueError(f"Cloud-Pfad muss unter {root} liegen: {path}")
 
 
 def _plain(path: str) -> bool:
@@ -150,16 +178,15 @@ def _validate_sync(pairs: list[SyncPair]) -> None:
             raise ValueError("Sync unvollständig: Name, lokaler Pfad und Remote-Pfad sind Pflicht.")
         if not os.path.isabs(p.local_path):
             raise ValueError(f"Lokaler Sync-Pfad muss absolut sein: {p.local_path}")
-        parts = p.remote_path.rstrip("/").split("/")
-        if parts[:2] != ["", "my-files"] or len(parts) < 3 or not _plain(p.remote_path[1:]):
-            raise ValueError(f"Cloud-Pfad muss unter /my-files/ liegen: {p.remote_path}")
+        _check_cloud_path(p.cloud, p.remote_path)
     _no_overlap("Lokale Sync-Ordner", [os.path.normpath(p.local_path) + "/" for p in pairs])
 
 
-def _no_overlap(what: str, paths: list[str]) -> None:
+def _no_overlap(what: str, paths: list[str], folds_case: bool = False) -> None:
+    seen = [path.lower() if folds_case else path for path in paths]
     for i, a in enumerate(paths):
-        for b in paths[i + 1:]:
-            if a.startswith(b) or b.startswith(a):
+        for j, b in enumerate(paths[i + 1:], i + 1):
+            if seen[i].startswith(seen[j]) or seen[j].startswith(seen[i]):
                 raise ValueError(f"{what} überschneiden sich: {a} und {b}")
 
 
@@ -172,6 +199,7 @@ def save(cfg: Config, path: Path | None = None) -> None:
             "remote_root": cfg.remote_root,
             "archive_root": cfg.archive_root,
         },
+        "filen": {"remote_root": cfg.filen.backups, "archive_root": cfg.filen.archive},
         "sources": [asdict(s) for s in cfg.sources],
         "sync": [asdict(s) for s in cfg.sync],
     }

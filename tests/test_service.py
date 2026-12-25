@@ -359,6 +359,8 @@ def test_add_and_change_jobs(env, monkeypatch):
         env.service.add_job(Source("doppelt", "/n", "neu"))
     with pytest.raises(ValueError, match="Art"):
         env.service.update_job(SyncPair("a", "/x", "/my-files/A", id="a"))
+    with pytest.raises(ValueError, match="Cloud eines Jobs"):
+        env.service.update_job(Source("a", "/x", "a", id="a", cloud="filen"))
     with pytest.raises(KeyError):
         env.service.update_job(Source("x", "/x", "x", id="fehlt"))
     monkeypatch.setenv("BACKUP_HUB_NAS_ROOT", "/nas")

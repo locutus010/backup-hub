@@ -1,7 +1,7 @@
 import pytest
 
-from backup_hub import config
-from backup_hub.config import Config, Source, SyncPair
+from backup_hub import config, engine, syncer
+from backup_hub.config import Config, Roots, Source, SyncPair
 
 
 @pytest.fixture(autouse=True)
@@ -150,3 +150,70 @@ def test_failed_save_keeps_the_old_file(monkeypatch):
     with pytest.raises(OSError):
         config.save(Config())
     assert len(config.load().sync) == 1
+
+
+# --- Zwei Anbieter
+
+def filen(name="f", local="/mnt/f", remote="/Doku"):
+    return SyncPair(name, local, remote, cloud="filen")
+
+
+def test_old_config_keeps_index_and_sync_keys():
+    config.config_dir().mkdir(parents=True)
+    config.config_path().write_text('''
+[general]
+remote_root = "/my-files/backup/nas"
+[[sources]]
+name = "Fotos"
+local_path = "/nas/Fotos"
+remote_path = "Fotos"
+[[sync]]
+name = "Doku"
+local_path = "/nas/Doku"
+remote_path = "/my-files/Doku"
+''')
+    cfg = config.load()
+    config.validate(cfg)
+    assert [job.cloud for job in cfg.jobs] == ["proton", "proton"]
+    assert engine.index_key(cfg, cfg.sources[0]) == engine.cloud_root(cfg, cfg.sources[0]) == "/my-files/backup/nas/Fotos"
+    assert syncer.pair_key(cfg.sync[0]) == "/nas/Doku|/my-files/Doku"
+
+
+def test_filen_roundtrip_and_defaults():
+    assert Config().roots("filen") == Roots("/backup/nas", "/backup/archive")
+    assert Config().roots("proton") == Roots("/my-files/backup/nas", "/my-files/backup/archive")
+    cfg = Config(filen=Roots("/b", "/a"), sources=[Source("q", "/q", "q", cloud="filen")], sync=[filen()])
+    config.save(cfg)
+    assert config.load() == cfg
+
+
+def test_same_path_in_both_clouds_never_shares_state():
+    """Auch bei Filen kann es einen Ordner namens „my-files“ geben."""
+    cfg = Config(filen=Roots("/my-files/backup/nas", "/my-files/backup/archive"),
+                 sources=[Source("p", "/x", "a"), Source("f", "/y", "a", cloud="filen")],
+                 sync=[sync(), filen("t", "/mnt/t", "/my-files/S")])
+    config.validate(cfg)
+    first, second = cfg.sources
+    assert engine.cloud_root(cfg, first) == engine.cloud_root(cfg, second)
+    assert engine.index_key(cfg, first) != engine.index_key(cfg, second)
+    assert syncer.pair_key(sync()) != syncer.pair_key(filen("s", "/mnt/s", "/my-files/S"))
+
+
+@pytest.mark.parametrize("cfg, text", [
+    (Config(sync=[filen("a", "/a", "/Doku"), filen("b", "/b", "/doku/x")]), "überschneiden"),
+    (Config(sync=[filen("a", "/a", "/BACKUP/Archive/x")]), "überschneiden"),
+    (Config(sync=[filen(remote="/")]), "Cloud-Pfad"),
+    (Config(sync=[filen(remote="Doku")]), "Cloud-Pfad"),
+    (Config(sync=[filen(remote="/a/../b")]), "Cloud-Pfad"),
+    (Config(filen=Roots("backup", "/a")), "Cloud-Pfad"),
+    (Config(filen=Roots("/", "/a")), "Cloud-Pfad"),
+    (Config(sync=[SyncPair("s", "/s", "/S", cloud="dropbox")]), "Cloud"),
+])
+def test_validate_rejects_dangerous_filen_config(cfg, text):
+    with pytest.raises(ValueError, match=text):
+        config.validate(cfg)
+
+
+def test_overlap_counts_per_cloud_and_case_only_for_filen():
+    config.validate(Config(sync=[sync(), filen(remote="/my-files/S")]))
+    config.validate(Config(sync=[sync("a", "/a", "/my-files/Doku"), sync("b", "/b", "/my-files/doku")]))

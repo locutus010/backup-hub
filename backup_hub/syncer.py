@@ -47,7 +47,7 @@ class _Stop(Exception):
 
 
 def pair_key(pair: SyncPair) -> str:
-    return f"{os.path.normpath(pair.local_path)}|{pair.remote_path.rstrip('/')}"
+    return engine.state_key(pair.cloud, f"{os.path.normpath(pair.local_path)}|{pair.remote_path.rstrip('/')}")
 
 
 def _device(path: Path) -> int:

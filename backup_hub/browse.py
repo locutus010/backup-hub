@@ -55,7 +55,7 @@ def safe_relpath(text: str) -> str:
 
 
 def _cloud_root(cfg: Config, job: Job) -> str:
-    return engine.index_key(cfg, job) if isinstance(job, Source) else job.remote_path.rstrip("/")
+    return engine.cloud_root(cfg, job) if isinstance(job, Source) else job.remote_path.rstrip("/")
 
 
 def _nodes(client: Cloud, folder: str) -> dict[str, Node]:
@@ -109,7 +109,7 @@ def history(cfg: Config, job: Job, db: Database, client: Cloud, relpath: str) ->
         if not items:
             raise
         return items
-    saved_at = (db.uploaded_at(_cloud_root(cfg, job), relpath)
+    saved_at = (isinstance(job, Source) and db.uploaded_at(engine.index_key(cfg, job), relpath)
                 or datetime.fromtimestamp(there.mtime).astimezone().isoformat())
     if old and old[0].sha1 and old[0].sha1 == there.sha1:
         items = items[1:]  # nach einem gescheiterten Upload liegt der aktuelle Stand schon im Archiv

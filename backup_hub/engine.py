@@ -81,9 +81,18 @@ def remote_path(root: str, src: Source, relpath: str) -> str:
     return "/".join([root.rstrip("/"), src.remote_path.strip("/"), relpath])
 
 
+def cloud_root(cfg: Config, src: Source) -> str:
+    return remote_path(cfg.roots(src.cloud).backups, src, "").rstrip("/")
+
+
+def state_key(cloud: str, path: str) -> str:
+    """Unter diesem Schlüssel merkt sich der Index ein Cloud-Ziel. Proton war zuerst da und trägt keine Vorsilbe."""
+    return path if cloud == "proton" else f"{cloud}:{path}"
+
+
 def index_key(cfg: Config, src: Source) -> str:
     """Der Index gilt für ein Cloud-Ziel: Ein neuer Cloud-Pfad bekommt eine vollständige Sicherung."""
-    return remote_path(cfg.remote_root, src, "").rstrip("/")
+    return state_key(src.cloud, cloud_root(cfg, src))
 
 
 @dataclass
@@ -221,10 +230,10 @@ class _Run:
             raise _Stop
 
     def _target(self, src: Source, relpath: str) -> str:
-        return remote_path(self.cfg.remote_root, src, relpath)
+        return remote_path(self.cfg.roots(src.cloud).backups, src, relpath)
 
     def _archive_path(self, src: Source, relpath: str) -> str:
-        return f"{archive_dir(self.cfg.archive_root, src.remote_path, self.now)}/{relpath}"
+        return f"{archive_dir(self.cfg.roots(src.cloud).archive, src.remote_path, self.now)}/{relpath}"
 
     def _add_version(self, src: Source, relpath: str, kind: str, size: int, sha1: str = "", modified: str = "") -> None:
         saved_at = self.db.uploaded_at(index_key(self.cfg, src), relpath) or modified
@@ -287,7 +296,7 @@ class _Run:
 
     def _in_cloud(self, src: Source, remote_dir: str) -> dict[str, Node]:
         """Vorhandene Dateien des Ordners. Beim Erstupload gibt es nichts aufzulisten."""
-        root = index_key(self.cfg, src)
+        root = cloud_root(self.cfg, src)
         if root not in self.roots:
             self.roots[root] = self.client.exists(root)
         if self.roots[root] and remote_dir not in self.present:
@@ -357,7 +366,7 @@ class _Run:
             return
         cutoff = self.now - timedelta(days=src.keep_days)
         try:
-            folder = f"{self.cfg.archive_root.rstrip('/')}/{src.remote_path.strip('/')}"
+            folder = f"{self.cfg.roots(src.cloud).archive.rstrip('/')}/{src.remote_path.strip('/')}"
             for node in self.client.nodes(folder):
                 try:
                     moment = datetime.strptime(node.name or "", ARCHIVE_FORMAT)

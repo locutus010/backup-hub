@@ -12,7 +12,7 @@ from collections.abc import Sequence
 
 from backup_hub import config
 from backup_hub.db import AlreadyRunning, Database
-from backup_hub.proton import ProtonClient
+from backup_hub.providers import open_client
 from backup_hub.runner import execute_job
 from backup_hub.login import Login
 from backup_hub.service import Service
@@ -120,7 +120,8 @@ def run_jobs(jobs: Sequence[config.Job], nothing: str, cfg: config.Config, name:
     for job in chosen:
         previous = db.runs(job=job.id, limit=1)
         try:
-            result = execute_job(cfg, job, db, ProtonClient(), console=True, dry_run=dry_run, force=force)
+            with open_client(job.cloud) as client:
+                result = execute_job(cfg, job, db, client, console=True, dry_run=dry_run, force=force)
         except AlreadyRunning as exc:
             return _fail(str(exc))
         ok = ok and result.status == "ok"
