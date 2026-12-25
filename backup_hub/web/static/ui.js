@@ -115,6 +115,9 @@ export function size(bytes) {
 
 export const upper = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
+// Cloud-Pfad, wie man ihn beim Anbieter sieht: ohne dessen festen Anfang.
+export const cloudPath = (cloud, path) => path.slice(path.startsWith(`${cloud.root}/`) ? cloud.root.length + 1 : 1);
+
 // Ergebnis eines Laufs in Worten, mit einer Klasse für die Farbe.
 export function outcome(run) {
   const parts = run.mode === "sync"

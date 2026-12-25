@@ -1,5 +1,7 @@
+import base64
 import json
 import logging
+import os
 import stat
 import threading
 import time
@@ -125,6 +127,16 @@ def test_refresh_during_a_check_checks_again(monkeypatch):
     wait(lambda: connection.state()["connected"] is True)
 
 
+def test_restart_forgets_the_old_result(remote):
+    """Nach dem Verbinden darf die Oberfläche nicht noch „nicht verbunden“ zeigen."""
+    remote.patch(logged_in=False)
+    connection = Connection("proton")
+    wait(lambda: connection.state()["connected"] is False)
+    connection.restart()
+    assert connection.state() == {"connected": None, "message": ""}
+    wait(lambda: connection.state()["connected"] is False)
+
+
 def test_connection_per_cloud(remote, filen_cloud, monkeypatch):
     proton, filen = Connection("proton"), Connection("filen")
     filen_cloud.patch(expired=True)
@@ -186,6 +198,33 @@ def test_filen_login_creates_a_private_folder_and_file(filen_login, tmp_path):
     folder = tmp_path / "filen"
     assert stat.S_IMODE(folder.stat().st_mode) == 0o700
     assert stat.S_IMODE((folder / AUTH_FILE).stat().st_mode) == 0o600
+
+
+def test_saved_login_contains_no_password(filen_login, filen_cloud, tmp_path):
+    """Die CLI schreibt Passwort und 2FA-Code im Klartext in ihre Datei, braucht sie danach aber nie wieder."""
+    filen_cloud.patch(account=FILEN_ACCOUNT | {"code": "123456"})
+    assert finished(filen_login, EMAIL, PASSWORD, "123456")["state"] == "connected"
+    saved = json.loads(base64.b64decode((tmp_path / "filen" / AUTH_FILE).read_text()))
+    assert saved == {"email": EMAIL, "apiKey": "neu", "masterKeys": ["m"], "userId": 1}
+
+
+def test_unexpected_login_file_is_not_saved(filen_login, tmp_path, monkeypatch):
+    odd = tmp_path / "andere-cli"
+    odd.write_text(f'#!/bin/sh\necho "{PASSWORD}" > "$FILEN_CLI_DATA_DIR/{AUTH_FILE}"\necho Saved auth config\n')
+    odd.chmod(0o755)
+    monkeypatch.setenv("FILEN_CLI", str(odd))
+    assert "unerwartet" in finished(filen_login, EMAIL, PASSWORD)["message"]
+    assert not list((tmp_path / "filen").iterdir())
+
+
+def test_leftovers_of_a_crash_are_removed(tmp_path, filen_cloud):
+    """In einem abgebrochenen Zwischenordner kann noch das Passwort stehen."""
+    old, young = tmp_path / "filen/.neu-alt", tmp_path / "filen/.neu-jung"
+    for folder in (old, young):
+        folder.mkdir()
+    os.utime(old, (1, 1))
+    FilenLogin()
+    assert not old.exists() and young.exists()
 
 
 def test_filen_login_failure_keeps_old_login(filen_login, tmp_path):

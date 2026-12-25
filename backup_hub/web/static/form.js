@@ -1,15 +1,15 @@
 // Formular für einen Job, mit Ordnerauswahl.
-import { action, api, field, h, options } from "./ui.js";
+import { action, api, cloudPath, field, h, options } from "./ui.js";
 
 const DAYS = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
 
-function folderPicker(input, source, label) {
+function folderPicker(input, address, label) {
   const panel = h("div", { class: "picker", hidden: true });
   const button = h("button", { type: "button", "aria-expanded": "false", "aria-label": `${label} auswählen` }, "Auswählen");
   const open = async (path) => {
     panel.replaceChildren(h("p", { class: "soft small" }, "Ordner werden geladen …"));
     try {
-      const answer = await api("GET", `/api/folders/${source}?path=${encodeURIComponent(path)}`);
+      const answer = await api("GET", `/api/folders/${address()}path=${encodeURIComponent(path)}`);
       const go = (target) => {
         input.value = target;
         input.dispatchEvent(new Event("input"));
@@ -39,11 +39,13 @@ function folderPicker(input, source, label) {
 }
 
 // job = null legt einen neuen an. done(gespeicherterJob | null) schließt das Formular.
-export function jobForm(job, settings, done) {
+// clouds = Stand der Verbindungen.
+export function jobForm(job, settings, clouds, done) {
   const isNew = !job;
   const values = job ?? { kind: "backup", name: "", local_path: "", remote_path: "", schedule: "daily 03:00", paused: false, keep_days: 90 };
   const [often, first, second] = values.schedule.split(" ");
-  const base = settings.remote_root.replace(/^\/my-files\//, "");
+  const ids = Object.keys(clouds);
+  const cloud = options(h("select"), ids.map((id) => [id, clouds[id].label]), values.cloud ?? ids.find((id) => clouds[id].connected) ?? ids[0]);
 
   const name = h("input", { value: values.name, required: true, autocomplete: "off" });
   const kind = options(h("select"), [["backup", "Backup mit alten Versionen"], ["sync", "Sync in beide Richtungen"]], values.kind);
@@ -57,8 +59,9 @@ export function jobForm(job, settings, done) {
   const keep = options(h("select"), terms, String(values.keep_days ?? 90));
   const paused = h("input", { type: "checkbox", checked: values.paused });
 
-  const remoteField = field("Ordner in Proton Drive", remote, "", folderPicker(remote, "cloud", "Ordner in Proton Drive"));
+  const remoteField = field("Ordner in der Cloud", remote, "", folderPicker(remote, () => `cloud?cloud=${cloud.value}&`, "Ordner in der Cloud"));
   const cloudButton = remoteField.querySelector("button");
+  const cloudField = field("Cloud", cloud, "");
   const dayField = field("Wochentag", weekday);
   const timeField = field("Uhrzeit", time);
   const keepField = field("Alte Versionen behalten", keep);
@@ -69,14 +72,18 @@ export function jobForm(job, settings, done) {
   let ownRemote = !isNew;  // bis zur ersten eigenen Eingabe folgt der Cloud-Ordner dem Namen
   const refresh = () => {
     const backup = kind.value === "backup";
+    const provider = settings.clouds[cloud.value];
+    const top = provider.root === "/" ? "/" : `${provider.root}/`;
+    cloudField.querySelector(".hint").textContent = clouds[cloud.value].connected === false
+      ? "Noch nicht verbunden. Das geht in den Einstellungen, speichern kannst du trotzdem." : "";
     if (!ownRemote) {
       const folder = name.value.trim().replaceAll("/", "-");
-      remote.value = folder && (backup ? folder : `/my-files/${folder}`);
+      remote.value = folder && (backup ? folder : `${top}${folder}`);
     }
     const moved = !isNew && remote.value !== values.remote_path;
     remoteField.querySelector(".hint").textContent = moved
       ? "Neuer Ordner: Der Job beginnt dort von vorn, die bisherigen Dateien bleiben am alten Ort."
-      : backup ? `Liegt in Proton Drive unter ${base}/${remote.value || "…"}` : "Beginnt mit /my-files/";
+      : backup ? `Liegt dort unter ${cloudPath(provider, provider.remote_root)}/${remote.value || "…"}` : `Beginnt mit ${top}`;
     cloudButton.hidden = backup;
     if (backup) remoteField.querySelector(".picker").hidden = true;
     keepField.hidden = !backup;
@@ -88,19 +95,23 @@ export function jobForm(job, settings, done) {
       : backup ? `Sichert ${moment}. Was du auf dem NAS löschst, bleibt als alte Version erhalten.`
         : `Gleicht ${moment} beide Seiten ab. Was du auf einer Seite löschst, verschwindet auch auf der anderen.`;
   };
+  cloud.addEventListener("change", () => {  // eine offene Ordnerliste gehört noch zum anderen Anbieter
+    remoteField.querySelector(".picker").hidden = true;
+    remoteField.querySelector("button").setAttribute("aria-expanded", "false");
+  });
   remote.addEventListener("input", () => { ownRemote = remote.value !== ""; });
 
   const save = h("button", { class: "main" }, isNew ? "Job speichern" : "Änderungen speichern");
   const confirm = h("div", { class: "note error", hidden: true },
-    h("p", {}, `„${values.name}“ entfernen? Deine Dateien auf dem NAS und in Proton Drive bleiben unverändert.`), h("p", {}),
+    h("p", {}, `„${values.name}“ entfernen? Deine Dateien auf dem NAS und in der Cloud bleiben unverändert.`), h("p", {}),
     h("div", { class: "actions" },
       action("Job entfernen", async () => { await api("DELETE", `/api/jobs/${values.id}`); done(null); }, show, { class: "danger" }),
       h("button", { type: "button", onclick: () => { confirm.hidden = true; } }, "Behalten")));
 
   const form = h("form", { class: "panel" },
     h("h2", {}, isNew ? "Neuer Job" : `${values.name} bearbeiten`),
-    h("div", { class: "fields" }, field("Name", name), isNew && field("Art", kind)),
-    h("div", { class: "fields" }, field("Ordner auf dem NAS", local, undefined, folderPicker(local, "nas", "Ordner auf dem NAS")), remoteField),
+    h("div", { class: "fields" }, field("Name", name), isNew && field("Art", kind), isNew && cloudField),
+    h("div", { class: "fields" }, field("Ordner auf dem NAS", local, undefined, folderPicker(local, () => "nas?", "Ordner auf dem NAS")), remoteField),
     h("div", { class: "fields" }, field("Wie oft", repeat), dayField, timeField, keepField),
     !isNew && h("p", {}, h("label", { class: "check" }, paused, "Zeitplan pausieren")),
     h("p", {}), summary, problem, confirm, h("p", {}),
@@ -115,7 +126,7 @@ export function jobForm(job, settings, done) {
     const schedule = { hourly: "hourly", manual: "manual", daily: `daily ${time.value}`,
       weekly: `weekly ${weekday.value} ${time.value}` }[repeat.value];
     const body = { kind: kind.value, name: name.value, local_path: local.value.trim(), remote_path: remote.value.trim(),
-      schedule, paused: paused.checked, keep_days: Number(keep.value) };
+      schedule, paused: paused.checked, keep_days: Number(keep.value), cloud: cloud.value };
     try {
       done(await api(isNew ? "POST" : "PUT", isNew ? "/api/jobs" : `/api/jobs/${values.id}`, body));
     } catch (error) {

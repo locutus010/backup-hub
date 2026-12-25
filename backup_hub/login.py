@@ -4,6 +4,8 @@ Proton nennt einen Link, den der Nutzer im Browser öffnet. Filen braucht E-Mail
 """
 from __future__ import annotations
 
+import base64
+import json
 import os
 import re
 import shutil
@@ -131,6 +133,21 @@ class FilenLogin(_Login):
     """Lässt die CLI eine Anmeldedatei schreiben. Die Zugangsdaten gehen nur über die Umgebung des Prozesses an sie, und
     nichts von ihrer Ausgabe wird weitergegeben, denn darin steht die Mailadresse."""
 
+    def __init__(self, on_connected: Callable[[], None] = lambda: None):
+        super().__init__(on_connected)
+        self._tidy()
+
+    @staticmethod
+    def _tidy() -> None:
+        """Zwischenordner eines harten Abbruchs, darin kann noch das Passwort stehen."""
+        folder = data_dir()
+        for leftover in folder.glob(f"{DRAFT}*") if folder else ():
+            try:
+                if time.time() - leftover.stat().st_mtime > 2 * FILEN_TIMEOUT:
+                    shutil.rmtree(leftover, ignore_errors=True)
+            except OSError:
+                pass
+
     def start(self, email: str, password: str, code: str = "") -> None:
         folder = data_dir()
         with self._lock:
@@ -142,9 +159,7 @@ class FilenLogin(_Login):
                 return
             try:
                 folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-                for leftover in folder.glob(f"{DRAFT}*"):  # von einem harten Abbruch
-                    if time.time() - leftover.stat().st_mtime > 2 * FILEN_TIMEOUT:
-                        shutil.rmtree(leftover, ignore_errors=True)
+                self._tidy()
                 draft = Path(tempfile.mkdtemp(dir=folder, prefix=DRAFT))
             except OSError as exc:
                 self._state = {"state": "failed", "url": None, "message": f"{folder} ist nicht beschreibbar: {exc.strerror}"}
@@ -168,11 +183,15 @@ class FilenLogin(_Login):
             process.wait()
             timer.cancel()
             if problem is None:
-                (draft / AUTH_FILE).chmod(0o600)
+                clean = draft / "ohne-passwort"
+                clean.touch(mode=0o600)
+                clean.write_bytes(_without_password((draft / AUTH_FILE).read_bytes()))
                 with self._lock:
                     if process is not self._process:
                         return  # abgebrochen, die bisherige Anmeldung bleibt
-                    os.replace(draft / AUTH_FILE, folder / AUTH_FILE)
+                    os.replace(clean, folder / AUTH_FILE)
+        except ValueError:
+            problem = "Die Filen-CLI hat eine unerwartete Anmeldedatei geschrieben, sie wird nicht übernommen."
         except OSError as exc:
             problem = f"Die Anmeldung ließ sich nicht speichern: {exc.strerror}"
         finally:
@@ -206,6 +225,15 @@ class FilenLogin(_Login):
         return f"Anmeldung bei Filen gescheitert (Exit-Code {process.wait()})."
 
 
+def _without_password(data: bytes) -> bytes:
+    """Die CLI legt auch Passwort und 2FA-Code ab. Gebraucht werden sie nur zum Anmelden, danach gilt der API-Schlüssel."""
+    config = json.loads(base64.b64decode(data, validate=True))
+    if not isinstance(config, dict) or not config.get("apiKey"):
+        raise ValueError
+    return base64.b64encode(json.dumps({k: v for k, v in config.items()
+                                        if k not in ("password", "twoFactorCode")}).encode())
+
+
 def all_logins() -> dict[str, ProtonLogin | FilenLogin]:
     return {"proton": ProtonLogin(), "filen": FilenLogin()}
 
@@ -227,6 +255,12 @@ class Connection:
             self.refresh()
         with self._lock:
             return dict(self._state)
+
+    def restart(self) -> None:
+        """Nach einer Anmeldung oder einem Wechsel der CLI: Das alte Ergebnis gilt nicht mehr."""
+        with self._lock:
+            self._state = {"connected": None, "message": ""}
+        self.refresh()
 
     def refresh(self) -> None:
         with self._lock:

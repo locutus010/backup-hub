@@ -438,7 +438,7 @@ def previous_cli(r: Request):
         clis.rollback(cloud)
     except CloudError as exc:
         raise ApiError(409, str(exc))
-    r.app.connections[cloud].refresh()
+    r.app.connections[cloud].restart()
     return {}
 
 

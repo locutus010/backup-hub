@@ -56,8 +56,8 @@ def create_server(host: str, port: int, service: Service, auth: Auth,
                   logins: dict[str, ProtonLogin | FilenLogin]) -> ThreadingHTTPServer:
     connections = {cloud: Connection(cloud) for cloud in logins}
     for cloud, login in logins.items():
-        login.on_connected = connections[cloud].refresh
-    installers = {cloud: Installer(cloud, connections[cloud].refresh) for cloud in logins}
+        login.on_connected = connections[cloud].restart
+    installers = {cloud: Installer(cloud, connections[cloud].restart) for cloud in logins}
     app = App(service, auth, logins, connections, installers)
     static = _static()
     shutil.rmtree(api.downloads_folder(), ignore_errors=True)  # Reste eines harten Abbruchs

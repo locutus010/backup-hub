@@ -1,5 +1,5 @@
-// Proton-Verbindung, Ordner, Passwort.
-import { connectBox } from "./connect.js";
+// Anbieter, Passwort, Abmelden.
+import { cloudPanel } from "./cloud.js";
 import { api, field, h, Problem } from "./ui.js";
 
 function section(title, intro, fields, label, send) {
@@ -24,29 +24,16 @@ function section(title, intro, fields, label, send) {
 }
 
 export function settingsView(main, { refresh }) {
-  const state = h("p", { class: "soft" }, "Wird geprüft …");
-  const slot = h("div");
-  let connect = null;
-  let shown = null;
-
-  const root = h("input", { required: true, spellcheck: "false" });
-  const archive = h("input", { required: true, spellcheck: "false" });
+  const panels = new Map();
+  const slot = h("div", { class: "stack" });
   const old = h("input", { type: "password", autocomplete: "current-password", required: true });
   const fresh = h("input", { type: "password", autocomplete: "new-password", minlength: "10", required: true });
   const again = h("input", { type: "password", autocomplete: "new-password", required: true });
 
   main.replaceChildren(h("h1", { class: "lead" }, "Einstellungen"), h("div", { class: "stack" },
-    h("section", { class: "panel" }, h("h2", {}, "Proton Drive"), state, h("p", {}), slot,
-      h("p", { class: "note warn" }, "Die Anmeldung liegt unverschlüsselt im Config-Ordner des Containers. "
-        + "Wer diesen Ordner lesen kann, kommt an dein ganzes Drive. Gib ihn nicht als Netzwerkfreigabe frei.")),
-    section("Ordner für Backups", "Hier legen Backup-Jobs ihre Dateien und die alten Versionen in Proton Drive ab.",
-      [field("Backups", root, "Änderst du das, beginnen alle Backups am neuen Ort von vorn."), field("Alte Versionen", archive)],
-      "Ordner speichern", async () => {
-        const answer = await api("PUT", "/api/settings", { remote_root: root.value.trim(), archive_root: archive.value.trim() });
-        root.value = answer.remote_root;
-        archive.value = answer.archive_root;
-        return "Ordner gespeichert.";
-      }),
+    slot,
+    h("p", { class: "note warn" }, "Die Anmeldungen liegen unverschlüsselt im Config-Ordner des Containers. "
+      + "Wer diesen Ordner lesen kann, kommt an alles in deiner Cloud. Gib ihn nicht als Netzwerkfreigabe frei."),
     section("Passwort", "Nach dem Ändern müssen sich alle anderen Browser neu anmelden.",
       [field("Bisheriges Passwort", old), field("Neues Passwort", fresh, "Mindestens 10 Zeichen."), field("Neues Passwort wiederholen", again)],
       "Passwort ändern", async (form) => {
@@ -60,20 +47,16 @@ export function settingsView(main, { refresh }) {
       window.dispatchEvent(new Event("signed-out"));
     } }, "Abmelden"))));
 
-  api("GET", "/api/settings").then((answer) => {
-    root.value = answer.remote_root;
-    archive.value = answer.archive_root;
-  }, () => {});
-
   return {
-    update({ proton }) {
-      state.textContent = proton.connected ? "Verbunden." : proton.message || "Wird geprüft …";
-      if (shown === proton.connected || proton.connected === null) return;
-      shown = proton.connected;
-      connect?.close();
-      connect = connectBox(shown ? "Neu verbinden" : "Mit Proton verbinden", () => { shown = undefined; refresh(); }, shown ? "" : "main");
-      slot.replaceChildren(connect.el);
+    update({ clouds }) {
+      for (const [id, cloud] of Object.entries(clouds)) {
+        if (!panels.has(id)) {
+          panels.set(id, cloudPanel(id, cloud.label, refresh));
+          slot.append(panels.get(id).el);
+        }
+        panels.get(id).update(cloud);
+      }
     },
-    close: () => connect?.close(),
+    close: () => panels.forEach((panel) => panel.close()),
   };
 }

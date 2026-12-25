@@ -97,7 +97,7 @@ async function start() {
         if (mine !== session) return;
         parts.offline.hidden = true;
         view.update?.(status);
-        if (status.proton.connected === null || status.jobs.some((job) => job.state !== "idle")) wait = 2000;
+        if (Object.values(status.clouds).some((cloud) => cloud.connected === null && !cloud.message) || status.jobs.some((job) => job.state !== "idle")) wait = 2000;
       } catch (error) {
         if (mine !== session || error.status === 401) return;
         parts.offline.hidden = error.status !== 0;

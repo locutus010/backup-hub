@@ -58,4 +58,14 @@ def test_page_shows_the_product_name():
 
 
 def test_connecting_says_that_the_program_is_unofficial():
-    assert "kein offizielles Programm von Proton" in text("connect.js")
+    assert "kein offizielles Programm von Proton oder Filen" in text("connect.js")
+
+
+@pytest.mark.parametrize("path", [p for p in SCRIPTS if p.name not in ("cloud.js", "connect.js")], ids=lambda p: p.name)
+def test_only_the_connection_pages_name_a_provider(path):
+    """Alle anderen Texte gelten für beide Clouds, Namen und Pfade nennt die Schnittstelle."""
+    assert not re.search(r"Proton|Filen|my-files|/api/settings.*root", path.read_text())
+
+
+def test_login_fields_are_not_remembered():
+    assert text("connect.js").count('autocomplete: "off"') == 3

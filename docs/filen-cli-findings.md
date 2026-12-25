@@ -52,3 +52,11 @@ Programm im Hintergrund gestartet hat.
 
 Uploads über 5 Minuten, Dauer vieler kleiner Dateien, `PROPPATCH`, leere Dateien, schwierige Namen, Verschieben, Papierkorb, Anmeldung mit
 2FA im Container.
+
+## Inhalt der Anmeldedatei
+
+`.filen-cli-auth-config` ist die Base64-Fassung der SDK-Einstellungen als JSON. Darin steht auch das **Passwort im Klartext** und der 2FA-Code
+(`sdk/dist/node/index.js`, `login()`). Gelesen werden beide Felder nur beim Anmelden; `isLoggedIn()` und `checkAPIKeyValidity()` brauchen
+API-Schlüssel, Hauptschlüssel und Schlüsselpaar. Backup Hub entfernt sie deshalb vor dem Speichern (`login._without_password`). Das ist aus
+dem Quelltext belegt, am echten Konto noch nicht erprobt. Auch ohne Passwort gibt die Datei vollen Zugriff auf alle Dateien.
+Bei einem falschen 2FA-Code aus `FILEN_2FA_CODE` meldet die CLI keinen Fehler, sie fragt nach einem neuen.

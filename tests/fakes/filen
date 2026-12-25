@@ -301,7 +301,9 @@ def export_auth_config():
     if os.read(0, 1000) != b"1\n":
         raise SystemExit('Invalid input, please choose "1" or "2"')
     target = Path(os.environ["FILEN_CLI_DATA_DIR"]) / AUTH
-    target.write_text(base64.b64encode(json.dumps({"email": account["email"], "apiKey": "neu"}).encode()).decode())
+    target.write_text(base64.b64encode(json.dumps({
+        "email": account["email"], "password": account["password"], "twoFactorCode": code or "XXXXXX",
+        "apiKey": "neu", "masterKeys": ["m"], "userId": 1}).encode()).decode())
     print(f"Saved auth config to {target}")
 
 

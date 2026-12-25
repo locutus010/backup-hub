@@ -38,7 +38,7 @@ export function filesView(main, { rest }) {
   };
 
   const describe = (entry) => [
-    entry.kind === "other" ? "Proton-Dokument, nur in Proton Drive lesbar" : entry.deleted ? "Gelöscht" : size(entry.size),
+    entry.kind === "other" ? "Online-Dokument, nur in der Cloud lesbar" : entry.deleted ? "Gelöscht" : size(entry.size),
     entry.conflict && "Konfliktfassung",
     entry.versions > 0 && !entry.deleted && count(entry.versions, "ältere Version", "ältere Versionen"),
   ].filter(Boolean).join(", ");
@@ -89,9 +89,9 @@ export function filesView(main, { rest }) {
         h("p", { class: "soft small" }, `${LABELS[version.kind]}, ${size(version.size)}`),
         h("div", { class: "actions" },
           h("a", { class: "button", href: `/api/jobs/${job.id}/download?${query}`, download: name,
-            onclick: () => tell("Die Datei wird aus Proton Drive geholt, danach beginnt der Download. Bei großen Dateien dauert das.") }, "Herunterladen"),
+            onclick: () => tell("Die Datei wird aus der Cloud geholt, danach beginnt der Download. Bei großen Dateien dauert das.") }, "Herunterladen"),
           backup && action("Wiederherstellen", async () => {
-            tell("Wird aus Proton Drive geholt …");
+            tell("Wird aus der Cloud geholt …");
             const answer = await api("POST", `/api/jobs/${job.id}/restore`, { path: full, version: version.id });
             tell(`Liegt jetzt auf dem NAS: ${job.local_path}/${answer.path}`);
           }, (text) => tell(text, "error"))));
