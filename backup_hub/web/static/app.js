@@ -1,5 +1,5 @@
 // Rahmen: Anmeldung, Navigation, regelmäßiges Nachfragen.
-import { api, field, h, Problem } from "./ui.js";
+import { api, field, h, icon, Problem } from "./ui.js";
 import { filesView } from "./files.js";
 import { jobsView } from "./jobs.js";
 import { runsView } from "./runs.js";
@@ -7,6 +7,7 @@ import { settingsView } from "./settings.js";
 
 const VIEWS = { jobs: ["Jobs", jobsView], dateien: ["Dateien", filesView], laeufe: ["Läufe", runsView],
   einstellungen: ["Einstellungen", settingsView] };
+const ICONS = { jobs: "jobs", dateien: "folder", laeufe: "runs", einstellungen: "settings" };
 const app = document.getElementById("app");
 let view = null;
 let timer = null;
@@ -31,7 +32,8 @@ function gate(title, text, fields, label, send) {
     }
   });
   stop();
-  app.replaceChildren(h("main", { class: "gate" }, form));
+  app.className = "";
+  app.replaceChildren(h("main", { class: "gate" }, h("div", { class: "brand" }, h("img", { src: "/icon.svg", alt: "" }), "Backup Hub"), form));
   form.querySelector("input:not([hidden])").focus();
 }
 
@@ -49,7 +51,7 @@ function setupPage() {
 
 function loginPage() {
   const password = h("input", { type: "password", autocomplete: "current-password", required: true });
-  gate("Backup Hub", null, [
+  gate("Anmelden", null, [
     h("input", { type: "text", autocomplete: "username", value: "backup-hub", hidden: true }), field("Passwort", password),
   ], "Anmelden", () => api("POST", "/api/login", { password: password.value }));
 }
@@ -65,11 +67,17 @@ function shell() {
   const main = h("main");
   const offline = h("p", { class: "note error banner", role: "alert", hidden: true },
     "Backup Hub antwortet nicht. Ich versuche es weiter.");
-  const links = Object.entries(VIEWS).map(([key, [name]]) => h("a", { href: `#/${key}` }, name));
-  app.replaceChildren(h("header", {},
+  const links = Object.entries(VIEWS).map(([key, [name]]) => h("a", { href: `#/${key}` }, icon(ICONS[key]), h("span", {}, name)));
+  const clouds = h("ul", { class: "clouds", "aria-label": "Verbindungen" });
+  app.className = "shell";
+  app.replaceChildren(h("header", { class: "rail" },
     h("div", { class: "brand" }, h("img", { src: "/icon.svg", alt: "" }), "Backup Hub"),
-    h("nav", { "aria-label": "Bereiche" }, links)), offline, main);
-  return { main, offline, links };
+    h("nav", { "aria-label": "Bereiche" }, links), clouds), h("div", { class: "page" }, offline, main));
+  const showClouds = (all) => clouds.replaceChildren(...Object.values(all).map((cloud) => {
+    const [name, text] = cloud.connected ? ["ok", "Verbunden"] : cloud.connected === false ? ["bad", "Nicht verbunden"] : cloud.message ? ["warn", "Nicht erreichbar"] : ["idle", "Wird geprüft"];
+    return h("li", { class: name }, icon(name), h("span", {}, cloud.label, h("span", { class: "line" }, text)));
+  }));
+  return { main, offline, links, showClouds };
 }
 
 async function start() {
@@ -96,6 +104,7 @@ async function start() {
         const status = await api("GET", "/api/status");
         if (mine !== session) return;
         parts.offline.hidden = true;
+        parts.showClouds(status.clouds);
         view.update?.(status);
         if (Object.values(status.clouds).some((cloud) => cloud.connected === null && !cloud.message) || status.jobs.some((job) => job.state !== "idle")) wait = 2000;
       } catch (error) {

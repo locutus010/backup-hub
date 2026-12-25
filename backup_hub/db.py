@@ -230,6 +230,13 @@ class Database:
             (job, before, limit))
         return [RunRow(**dict(r)) for r in rows]
 
+    def runs_since(self, job: str, start: datetime) -> list[RunRow]:
+        """Beendete Läufe ab diesem Zeitpunkt, der älteste zuerst."""
+        rows = self.conn.execute(
+            "SELECT * FROM runs WHERE job = ? AND status != 'running' AND started_at >= ? ORDER BY id",
+            (job, start.astimezone(timezone.utc).isoformat(timespec="seconds")))
+        return [RunRow(**dict(r)) for r in rows]
+
     def run(self, run_id: int) -> RunRow | None:
         row = self.conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
         return RunRow(**dict(row)) if row else None

@@ -13,8 +13,20 @@ export function h(tag, attrs = {}, ...kids) {
 }
 
 const PATHS = {
-  right: "M3 8h10M9 4l4 4-4 4",
-  left: "M13 8H3m4-4L3 8l4 4",
+  jobs: "M2.5 4h11M2.5 8h11M2.5 12h7",
+  runs: "M8 4.5V8l2.5 1.5M2.6 6.5a5.6 5.6 0 1 1-.2 2.8M2.5 3.5v3h3",
+  settings: "M2.5 5h6M12 5h1.5M2.5 11H4M7.5 11h6M10.25 3.25v3.5M5.75 9.25v3.5",
+  play: "M5.5 3.5v9l7-4.5z",
+  stop: "M4.5 4.5h7v7h-7z",
+  more: "M3.5 8h.01M8 8h.01M12.5 8h.01",
+  ok: "M3.5 8.5l3 3 6-7",
+  warn: "M8 2.5l6 10.8H2zM8 6.8v2.7M8 11.4h.01",
+  bad: "M4.5 4.5l7 7M11.5 4.5l-7 7",
+  idle: "M4 8h8",
+  add: "M8 3.5v9M3.5 8h9",
+  open: "M6 4l4 4-4 4",
+  both: "M2 5.5h11M10.5 3l2.5 2.5M14 10.5H3M5.5 13L3 10.5",
+  right: "M2 8h12M10.5 4.5L14 8l-3.5 3.5",
   folder: "M2 4h4l1.5 2H14v7H2z",
   file: "M4 2h5l3 3v9H4z",
 };
@@ -22,7 +34,7 @@ const PATHS = {
 export function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   for (const [key, value] of Object.entries({ viewBox: "0 0 16 16", fill: "none", stroke: "currentColor",
-    "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) {
+    "stroke-width": "1.6", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) {
     svg.setAttribute(key, value);
   }
   const path = document.createElementNS("http://www.w3.org/2000/svg", "path");

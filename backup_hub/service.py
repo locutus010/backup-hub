@@ -21,6 +21,7 @@ from backup_hub.runner import LOCKS, execute_job
 RETRIES = 3
 RETRY_AFTER = timedelta(minutes=10)
 LOCKED_WAIT = timedelta(seconds=60)
+DAYS = 14  # so weit zurück reicht der Verlauf je Job in der Übersicht
 SHOWN = 500  # so viele Aktionen eines Probelaufs werden angezeigt
 
 log = logging.getLogger("backup_hub.service")
@@ -330,6 +331,7 @@ class Service:
             "next_at": plan.next_at if plan and not job.paused else None,
             "check": self._checks.get(job.id), "problem": problem,
             "blocked_run": last.id if last and deletions(last) else None,
+            "days": _days(db, job.id, self.clock()),
         }
 
 
@@ -345,6 +347,28 @@ def _details(run: RunRow | None) -> dict:
 
 def deletions(run: RunRow | None) -> list[list[str]]:
     return _details(run).get("deletions", [])
+
+
+def _day_state(run: RunRow) -> str:
+    if run.status == "failed" and not deletions(run):
+        return "failed"
+    return "ok" if run.status == "ok" and not _details(run).get("conflicts") else "warn"
+
+
+def _days(db: Database, job_id: str, now: datetime) -> list[dict]:
+    """Die letzten Tage, heute zuletzt. Ein Tag gilt wie sein letzter Lauf; lief davor etwas schief, bleibt ein Hinweis."""
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    first = today - timedelta(days=DAYS - 1)
+    days = {(first + timedelta(days=n)).date().isoformat(): {"state": "none", "runs": 0, "files": 0} for n in range(DAYS)}
+    for run in db.runs_since(job_id, first):
+        day = days.get(datetime.fromisoformat(run.started_at).astimezone().date().isoformat())
+        if day is None:
+            continue
+        state = _day_state(run)
+        day["state"] = "warn" if state == "ok" and day["state"] in ("warn", "failed") else state
+        day["runs"] += 1
+        day["files"] += run.new_count + run.changed_count + run.deleted_count
+    return [{"day": name} | day for name, day in days.items()]
 
 
 def _last_finished(db: Database, job_id: str) -> RunRow | None:

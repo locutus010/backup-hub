@@ -1,6 +1,7 @@
 import threading
 import time
-from datetime import datetime, timedelta
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -389,3 +390,63 @@ def test_check_stopped_by_the_user_is_no_error(env):
     env.runner.gates["a"].set()
     env.idle()
     assert env.job("a")["check"] is None
+
+
+def past(env, job, day, status="ok", hour=3, details="", **counts):
+    """Ein beendeter Lauf an einem Tag im Dezember."""
+    with closing(Database(config.state_dir() / "index.sqlite")) as db:
+        run = db.start_run("x.log", "backup", job)
+        db.finish_run(run, status, details=details, **counts)
+        at = datetime(2026, 12, day, hour).astimezone(timezone.utc).isoformat()  # wie im Betrieb: Weltzeit
+        db.conn.execute("UPDATE runs SET started_at = ?, finished_at = ? WHERE id = ?", (at, at, run))
+        db.conn.commit()
+    return run
+
+
+def day(env, number, job="b"):
+    return next(d for d in env.job(job)["days"] if d["day"] == f"2026-12-{number:02}")
+
+
+def test_days_cover_two_weeks_up_to_today(env):
+    past(env, "b", 9), past(env, "b", 10), past(env, "a", 12)
+    days = env.job("b")["days"]
+    assert [d["day"] for d in days] == [f"2026-12-{n:02}" for n in range(10, 24)]
+    assert [d["state"] for d in days] == ["ok"] + ["none"] * 13
+
+
+@pytest.mark.parametrize("status, details, state", [
+    ("ok", "", "ok"), ("ok", '{"conflicts": 1}', "warn"), ("ok_with_errors", "", "warn"), ("stopped", "", "warn"),
+    ("aborted", "", "warn"), ("failed", "", "failed"), ("failed", '{"deletions": [["auf dem NAS löschen", "x"]]}', "warn")])
+def test_day_shows_how_its_run_ended(env, status, details, state):
+    past(env, "b", 20, status, details=details)
+    assert day(env, 20)["state"] == state
+
+
+def test_day_counts_as_its_last_run_but_keeps_a_hint(env):
+    past(env, "b", 19, "failed", hour=3), past(env, "b", 19, "ok", hour=4)
+    past(env, "b", 20, "ok", hour=3), past(env, "b", 20, "failed", hour=4)
+    assert (day(env, 19)["state"], day(env, 20)["state"]) == ("warn", "failed")
+
+
+def test_run_after_midnight_counts_for_the_local_day(env, monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    try:
+        past(env, "b", 10, hour=0), past(env, "b", 20, hour=0)
+        assert [d["day"] for d in env.job("b")["days"] if d["state"] == "ok"] == ["2026-12-10", "2026-12-20"]
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_day_sums_runs_and_files(env):
+    past(env, "b", 20, new=2, changed=3), past(env, "b", 20, hour=5, deleted=1)
+    assert (day(env, 20)["runs"], day(env, 20)["files"]) == (2, 6)
+
+
+def test_running_job_is_not_counted_yet(env):
+    with closing(Database(config.state_dir() / "index.sqlite")) as db:
+        run = db.start_run("x.log", "backup", "b")
+        db.conn.execute("UPDATE runs SET started_at = '2026-12-23T03:00:00' WHERE id = ?", (run,))
+        db.conn.commit()
+    assert day(env, 23)["state"] == "none"

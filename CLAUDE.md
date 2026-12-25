@@ -66,7 +66,9 @@ config.py  schedule.py  db.py  diff.py
 `engine`, `syncer`, `trees`, `browse` und `service` kennen nur `cloud.py`. Unterschiede der Anbieter stehen als Eigenschaft in
 `CloudInfo` (`folds_case`, `checksums`), nie als Abfrage auf den Namen. In der Oberfläche nennen nur `cloud.js` und `connect.js` Anbieter.
 
-Die Oberfläche (`web/static/`) ist HTML, CSS und JavaScript ohne Bausystem und ohne fremde Bibliotheken.
+Die Oberfläche (`web/static/`) ist HTML, CSS und JavaScript ohne Bausystem und ohne fremde Bibliotheken. Gestaltung: `specs/2026-12-25-oberflaeche-design.md`.
+Farbe trägt immer Bedeutung und steht nie allein. Farben und Abstände kommen aus den Variablen in `app.css`, hell und dunkel zugleich.
+Solange ein Menü oder ein Formular offen ist, zeichnet `jobs.js` die Liste nicht neu.
 
 Gemeinsamer Zustand außerhalb des Codes:
 

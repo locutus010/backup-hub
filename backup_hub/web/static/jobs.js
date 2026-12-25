@@ -1,4 +1,4 @@
-// Übersicht: Zustand in einem Satz, je Job eine Strecke vom NAS zur Cloud.
+// Übersicht: Zustand in einem Satz, je Job eine Zeile mit den letzten Tagen, dem letzten und dem nächsten Lauf.
 import { setupBox } from "./cloud.js";
 import { jobForm } from "./form.js";
 import { action, api, cloudPath, count, h, icon, outcome, upper, when } from "./ui.js";
@@ -51,11 +51,13 @@ export function jobsView(main, { refresh }) {
 
   const title = h("h1", {});
   const subtitle = h("p", { class: "soft" });
-  const add = h("button", { type: "button", class: "main", hidden: true, onclick: () => edit("neu") }, "Job anlegen");
+  const add = h("button", { type: "button", class: "main", hidden: true, onclick: () => edit("neu") }, icon("add"), "Job anlegen");
   const alert = h("div");
   const formSlot = h("div");
   const list = h("ul", { class: "jobs" });
-  main.replaceChildren(h("div", { class: "spread lead" }, h("div", { "aria-live": "polite" }, title, subtitle), add), alert, formSlot, list);
+  const table = h("div", { class: "table" }, h("div", { class: "job labels", "aria-hidden": "true" }, h("span", {}, "Job"), h("span", {}, "Letzte 14 Tage"),
+    h("span", {}, "Letzter Lauf"), h("span", {}, "Nächster Lauf"), h("span")), list);
+  main.replaceChildren(h("div", { class: "spread lead" }, h("div", { "aria-live": "polite" }, title, subtitle), add), alert, formSlot, table);
 
   let status = null;
   const redraw = () => { known = ""; if (status) update(status); };
@@ -95,18 +97,53 @@ export function jobsView(main, { refresh }) {
   const decision = (job) => {
     const deletions = lists.get(job.blocked_run);
     const n = job.last_run.deletions;
-    return h("div", { class: "note warn" },
-      h("p", {}, `Angehalten: ${count(n, "Datei würde", "Dateien würden")} gelöscht, ungewöhnlich viele. Bisher ist nichts passiert.`),
+    return h("div", { class: `note warn${deletions ? "" : " spread"}` },
+      h("p", { class: "break" }, `Angehalten: ${count(n, "Datei würde", "Dateien würden")} gelöscht, ungewöhnlich viele. Bisher ist nichts passiert.`),
       deletions
         ? [grouped(deletions, deletions.length),
           h("p", { class: "small" }, `Gelöschtes liegt 30 Tage im NAS-Papierkorb oder im Papierkorb von ${status.clouds[job.cloud].label}. `
             + "Willst du die Dateien behalten, leg sie dort wieder an, wo sie fehlen, und versuch es erneut."), h("p", {}),
           h("div", { class: "actions" }, send(job, `${count(n, "Datei", "Dateien")} löschen`, "run", { approved_run: job.blocked_run }, { class: "danger" }),
             send(job, "Erneut versuchen", "run", {}, { "data-key": `${job.id}-nochmal` }))]
-        : [h("p", {}), action("Liste ansehen", async () => {
+        : [action("Liste ansehen", async () => {
           lists.set(job.blocked_run, (await api("GET", `/api/runs/${job.blocked_run}`)).deletions);
           redraw();
         }, (text) => { problems.set(job.id, text); redraw(); }, { "data-key": `${job.id}-liste` })]);
+  };
+
+  // Alles, was man selten braucht. Solange es offen ist, wird die Liste nicht neu gezeichnet.
+  const menu = (job, idle) => {
+    const id = `menue-${job.id}`;
+    const box = h("div", { id, popover: "auto", class: "menu" },
+      idle && !job.blocked_run && send(job, "Nur prüfen", "check"),
+      idle && h("button", { type: "button", "data-key": `${job.id}-edit`, onclick: () => edit(job.id) }, "Bearbeiten"),
+      h("a", { class: "button", href: `#/dateien/${job.id}` }, "Dateien ansehen"),
+      h("a", { class: "button", href: `#/laeufe/${job.id}` }, "Verlauf ansehen"));
+    const button = h("button", { type: "button", class: "icon", popovertarget: id, "aria-label": `Mehr zu ${job.name}`, "data-key": `${job.id}-mehr` }, icon("more"));
+    box.addEventListener("toggle", (event) => {
+      if (event.newState !== "open") {
+        if (box.isConnected) redraw();
+        return;
+      }
+      const at = button.getBoundingClientRect();
+      const below = at.bottom + box.offsetHeight + 12 < innerHeight;
+      box.style.top = `${below ? at.bottom + 4 : at.top - box.offsetHeight - 4}px`;
+      box.style.left = `${Math.max(8, at.right - box.offsetWidth)}px`;
+    });
+    box.addEventListener("click", () => box.hidePopover());
+    return [button, box];
+  };
+
+  // Höhe und Farbe zeigen, wie ein Tag endete. Für Vorleseprogramme steht dasselbe im Namen des Links.
+  const WORDS = { ok: "ohne Fehler", warn: "mit Hinweisen", failed: "gescheitert", none: "ohne Lauf" };
+  const history = (job) => {
+    const day = (date) => new Date(`${date}T12:00`).toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "long" });
+    const text = Object.entries(WORDS).map(([state, words]) => {
+      const days = job.days.filter((d) => d.state === state);
+      return days.length && `${days.length} ${words}${state === "failed" ? ` (${days.map((d) => day(d.day)).join("; ")})` : ""}`;
+    }).filter(Boolean).join(", ");
+    return h("a", { class: "days", href: `#/laeufe/${job.id}`, "aria-label": `Verlauf von ${job.name}, letzte 14 Tage: ${text}` }, job.days.map((d) => h("span", { class: d.state,
+      title: `${day(d.day)}: ${WORDS[d.state]}${d.runs > 1 ? `, ${d.runs} Läufe` : ""}${d.files ? `, ${count(d.files, "Datei", "Dateien")}` : ""}` })));
   };
 
   const card = (job) => {
@@ -114,40 +151,42 @@ export function jobsView(main, { refresh }) {
     const provider = settings?.clouds[job.cloud];
     const cloud = !provider ? job.remote_path : cloudPath(provider, backup ? `${provider.remote_root}/${job.remote_path}` : job.remote_path);
     const idle = job.state === "idle";
-    const label = backup ? ["Backup", icon("right")] : [icon("left"), "Sync", icon("right")];
-    const [text] = job.last_run ? outcome(job.last_run) : [""];
     const { progress, check } = job;
-    let state;
+    const [text, tone] = job.last_run ? outcome(job.last_run) : ["Noch nie gelaufen", ""];
+    const mark = !job.last_run ? "idle" : job.blocked_run || tone === "warn" ? "warn" : tone === "bad" ? "bad" : "ok";
+    const now = [];
     if (idle) {
-      state = h("p", { class: "soft" }, job.last_run && !job.problem
-        ? `${upper(when(job.last_run.finished_at ?? job.last_run.started_at))}: ${text}` : !job.last_run && !job.problem ? "Noch nie gelaufen" : "");
-    } else if (job.state === "queued") {
-      state = h("p", { class: "soft" }, "Wartet, bis der laufende Job fertig ist");
+      now.push(h("div", { class: `last ${mark}` }, icon(mark), h("div", {}, h("span", { class: "sr" }, "Letzter Lauf: "),
+        h("span", { class: "break" }, job.blocked_run ? "Wartet auf dich" : tone === "bad" ? "Gescheitert" : text), job.last_run && h("span", { class: "line soft small" }, upper(when(job.last_run.finished_at ?? job.last_run.started_at))))),
+      h("div", { class: !job.paused && job.next_at ? "next due" : "next" }, h("span", { class: "sr" }, "Nächster Lauf: "), job.paused ? "Pausiert" : job.next_at ? upper(when(job.next_at)) : "Nur von Hand",
+        !job.paused && job.next_at && h("span", { class: "line soft small" }, job.schedule_text.split(" um ")[0])));
     } else {
       const busy = Boolean(progress?.total);
-      let words = job.state === "checking" ? "Vergleicht NAS und Cloud, ohne etwas zu ändern …" : "Vergleicht NAS und Cloud …";
-      if (job.state === "stopping") words = "Wird angehalten, sobald der aktuelle Schritt fertig ist …";
-      else if (busy) words = `${progress.done.toLocaleString("de-DE")} von ${count(progress.total, "Datei", "Dateien")} erledigt`;
-      else if (progress?.current) words = progress.current; // die Cloud ist gerade nicht erreichbar
-      state = h("div", {}, h("progress", { class: job.kind, max: busy ? progress.total : undefined, value: busy ? progress.done : undefined, "aria-label": `Fortschritt ${job.name}` }),
-        h("p", {}, words), busy && progress.current && h("span", { class: "busy-file soft small" }, progress.current));
+      let words = { queued: "Wartet, bis der laufende Job fertig ist", checking: "Vergleicht, ohne etwas zu ändern …" }[job.state] ?? "Vergleicht NAS und Cloud …";
+      if (job.state === "stopping") words = "Wird angehalten …";
+      else if (busy) words = `${progress.done.toLocaleString("de-DE")} von ${count(progress.total, "Datei", "Dateien")}`;
+      else if (progress?.current) words = progress.current;
+      now.push(h("div", { class: "busy" }, h("div", { class: "spread" }, h("span", {}, words), busy && h("strong", {}, `${Math.floor(100 * progress.done / progress.total)} %`)),
+        job.state !== "queued" && h("progress", { class: job.kind, max: busy ? progress.total : undefined, value: busy ? progress.done : undefined, "aria-label": `Fortschritt ${job.name}` }),
+        busy && progress.current && h("span", { class: "file-now soft small", title: progress.current }, progress.current)));
     }
-    return h("li", { class: "panel", "data-job": job.id },
-      h("div", { class: "spread" }, h("h2", { class: "break" }, job.name), h("span", { class: "soft" }, job.paused ? "Pausiert" : job.schedule_text)),
-      h("div", { class: "route" }, h("span", { class: "break" }, job.local_path), h("span", { class: `wire ${job.kind}` }, h("span", {}, label)), h("span", { class: "break" }, cloud, h("span", { class: "soft small line" }, status.clouds[job.cloud].label))),
+    return h("li", { "data-job": job.id, class: job.paused ? "paused" : "" },
+      h("div", { class: "job" },
+        h("div", { class: "who" }, h("h2", { class: "break" }, job.name),
+          h("p", { class: "path small", title: `${job.local_path} ${backup ? "→" : "↔"} ${cloud}` }, h("span", { class: "soft break" }, job.local_path),
+            h("span", { class: `way ${job.kind}` }, icon(backup ? "right" : "both"), h("span", { class: "sr" }, backup ? "Backup nach" : "Sync mit"), h("span", { class: "soft" }, status.clouds[job.cloud].label)))),
+        history(job), now,
+        h("div", { class: "actions" }, idle
+          ? !job.blocked_run && send(job, [icon("play"), "Starten"], "run", undefined, { "aria-label": `${job.name} jetzt starten` })
+          : job.state !== "stopping" && send(job, [icon("stop"), job.state === "queued" ? "Nicht starten" : "Anhalten"], "cancel"), menu(job, idle))),
       job.blocked_run && idle ? decision(job) : null,
-      job.problem && !job.blocked_run && idle && h("div", { class: "note error" }, h("p", { class: "break" }, job.problem),
-        job.last_run && h("p", { class: "small" }, h("a", { href: `#/laeufe/${job.id}/${job.last_run.id}` }, "Log ansehen"))),
+      job.problem && !job.blocked_run && idle && h("div", { class: `note ${tone === "warn" ? "warn" : "error"} spread` }, h("p", { class: "break" }, job.problem),
+        job.last_run && h("a", { href: `#/laeufe/${job.id}/${job.last_run.id}` }, "Log ansehen")),
       problems.has(job.id) && h("p", { class: "note error", role: "alert" }, problems.get(job.id)),
       check && idle && !job.blocked_run && h("div", { class: `note ${check.status === "ok" ? job.kind : "error"}` },
         h("p", {}, check.status !== "ok" ? check.message : check.total
           ? `Geprüft ${when(check.at)}: ${count(check.total, "Datei wäre", "Dateien wären")} zu bearbeiten. Geändert wurde nichts.`
-          : `Geprüft ${when(check.at)}: Alles aktuell, nichts zu tun.`), grouped(check.planned, check.total)),
-      h("div", { class: "spread card-foot" }, state,
-        h("div", { class: "actions" }, idle
-          ? [h("button", { type: "button", class: "plain", "data-key": `${job.id}-edit`, onclick: () => edit(job.id) }, "Bearbeiten"),
-            !job.blocked_run && send(job, "Prüfen", "check"), !job.blocked_run && send(job, "Jetzt starten", "run")]
-          : job.state === "stopping" ? null : send(job, job.state === "queued" ? "Nicht starten" : "Anhalten", "cancel"))));
+          : `Geprüft ${when(check.at)}: Alles aktuell, nichts zu tun.`), grouped(check.planned, check.total)));
   };
 
   // Nur Anbieter, die ein Job benutzt: Von den anderen soll hier nichts stehen.
@@ -180,8 +219,10 @@ export function jobsView(main, { refresh }) {
     status = now;
     [title.textContent, subtitle.textContent] = headline(now);
     add.hidden = editing === "neu" || Boolean(now.config_error);
+    table.hidden = !now.jobs.length;
     warn(now);
     if (editing && editing !== "neu") return;  // ein offenes Formular nie unter den Fingern austauschen
+    if (list.querySelector(":popover-open")) return;  // ein offenes Menü auch nicht
     const text = JSON.stringify([now.jobs, settings, [...problems], [...lists.keys()]]);
     if (text === known) return;
     known = text;
@@ -189,7 +230,10 @@ export function jobsView(main, { refresh }) {
     // Was auf dich wartet, steht oben.
     const rank = (job) => (job.blocked_run ? 0 : job.problem ? 1 : 2);
     list.replaceChildren(...now.jobs.toSorted((a, b) => rank(a) - rank(b)).map(card));
-    if (focus) list.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus();
+    if (focus) {  // den Knopf gibt es im neuen Zustand vielleicht nicht mehr, das Menü des Jobs schon
+      const at = (key) => list.querySelector(`[data-key="${CSS.escape(key)}"]`);
+      (at(focus) ?? at(`${focus.slice(0, focus.lastIndexOf("-"))}-mehr`))?.focus();
+    }
   };
 
   loadSettings().then((answer) => { settings = answer; redraw(); }, () => {});
