@@ -218,6 +218,12 @@ class Service:
         orders = [o for o in self._active.values() if o] + [o for queue in self._waiting.values() for o in queue]
         return next((o for o in orders if o.job == job_id), None)
 
+    def uses(self, cloud: str) -> bool:
+        """Läuft gerade ein Job mit diesem Anbieter?"""
+        with self._cond:
+            running = {order.job for order in self._active.values() if order}
+        return bool(running) and any(job.id in running and job.cloud == cloud for job in load_config().jobs)
+
     def _enqueue(self, order: _Order) -> None:
         job = load_config().job(order.job)
         with self._cond:

@@ -4,12 +4,13 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-from contextlib import closing
-from dataclasses import asdict, dataclass
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
-from backup_hub import browse, config
+from backup_hub import browse, clis, config
+from backup_hub.cloud import CLOUDS, AuthError, CliMissing, Cloud, CloudError, NotFoundError
 from backup_hub.config import Job, Source, SyncPair
 from backup_hub.diff import WORK_DIR
 from backup_hub.login import Connection, FilenLogin, ProtonLogin
@@ -34,6 +35,8 @@ class App:
     auth: Auth
     logins: dict[str, ProtonLogin | FilenLogin]
     connections: dict[str, Connection]
+    installers: dict[str, clis.Installer]
+    offers: dict[str, clis.Release] = field(default_factory=dict)  # zuletzt gezeigte neueste Version je Cloud
 
 
 @dataclass
@@ -65,7 +68,7 @@ class Download:
 @dataclass
 class Route:
     method: str
-    path: str  # <id> = Job, <n> = Zahl
+    path: str  # <id> = Job, <n> = Zahl, <cloud> = proton oder filen
     run: Callable[[Request], object]
     public: bool = False
 
@@ -134,7 +137,9 @@ def change_password(r: Request):
 
 @route("GET", "/api/status")
 def status(r: Request):
-    return r.app.service.status() | {"proton": r.app.connections["proton"].state()}
+    return r.app.service.status() | {"clouds": {
+        cloud: {"label": CLOUDS[cloud].label, "cli": clis.state(cloud)["source"] != "none"} | connection.state()
+        for cloud, connection in r.app.connections.items()}}
 
 
 def _job(r: Request, old: Job | None = None) -> Job:
@@ -143,6 +148,9 @@ def _job(r: Request, old: Job | None = None) -> Job:
               "schedule": r.text("schedule"), "paused": r._typed("paused", bool)}
     if not name:
         raise ApiError(400, "Der Job braucht einen Namen.")
+    values["cloud"] = r.text("cloud") if "cloud" in r.body else old.cloud if old else "proton"
+    if values["cloud"] not in CLOUDS:
+        raise ApiError(400, "Diese Cloud gibt es nicht.")
     if old:
         values |= {"id": old.id, "require_mount": old.require_mount}
     if kind == "backup":
@@ -251,10 +259,27 @@ def downloads_folder() -> Path:
     return config.state_dir() / "downloads"
 
 
+@contextmanager
+def _client(cloud: str) -> Iterator[Cloud]:
+    """Zugang zur Cloud, dessen Fehler den richtigen Anbieter nennen."""
+    name = CLOUDS[cloud].short
+    try:
+        with open_client(cloud) as client:
+            yield client
+    except AuthError:
+        raise ApiError(409, f"{name} ist nicht verbunden.")
+    except CliMissing as exc:
+        raise ApiError(409, str(exc))
+    except NotFoundError:
+        raise
+    except CloudError as exc:
+        raise ApiError(502, f"{name} antwortet nicht wie erwartet: {exc}")
+
+
 def _files(r: Request, action: Callable, *args):
     cfg = load_config()
     job = cfg.job(r.params["id"])
-    with closing(open_db()) as db, open_client(job.cloud) as client:
+    with closing(open_db()) as db, _client(job.cloud) as client:
         return action(cfg, job, db, client, *args)
 
 
@@ -337,44 +362,105 @@ def nas_folders(r: Request):
 
 @route("GET", "/api/folders/cloud")
 def cloud_folders(r: Request):
-    path = r.query.get("path") or "/my-files"
-    parts = path.split("/")
-    if parts[:2] != ["", "my-files"] or {"", ".", ".."} & set(parts[1:]):
-        raise ApiError(400, "Dieser Ordner liegt nicht unter /my-files.")
-    with open_client("proton") as client:
+    cloud = r.query.get("cloud")
+    if cloud not in CLOUDS:
+        raise ApiError(400, "Diese Cloud gibt es nicht.")
+    top = CLOUDS[cloud].root or "/"
+    path, below = r.query.get("path") or top, top.rstrip("/") + "/"
+    if path != top and (not path.startswith(below) or {"", ".", ".."} & set(path[len(below):].split("/"))):
+        raise ApiError(400, f"Dieser Ordner liegt nicht unter {top}.")
+    with _client(cloud) as client:
         names = sorted((n.name for n in client.nodes(path) if n.kind == "folder" and n.name and "/" not in n.name),
                        key=str.casefold)
-    return {"path": path, "parent": path.rsplit("/", 1)[0] if len(parts) > 2 else None,
-            "folders": [{"name": n, "path": f"{path}/{n}"} for n in names]}
+    return {"path": path, "parent": None if path == top else path.rsplit("/", 1)[0] or "/",
+            "folders": [{"name": n, "path": f"{path.rstrip('/')}/{n}"} for n in names]}
 
 
-# --- Einstellungen und Proton
+# --- Einstellungen und Clouds
 
 @route("GET", "/api/settings")
 def settings(r: Request):
+    return {"nas_root": os.environ["BACKUP_HUB_NAS_ROOT"]}
+
+
+@route("GET", "/api/clouds")
+def clouds(r: Request):
     cfg = load_config()
-    return {"remote_root": cfg.remote_root, "archive_root": cfg.archive_root,
-            "nas_root": os.environ["BACKUP_HUB_NAS_ROOT"]}
+    return {cloud: {"label": info.label, "root": info.root or "/", "cli": clis.state(cloud),
+                    "install": r.app.installers[cloud].state(), "connection": r.app.connections[cloud].state(),
+                    "login": r.app.logins[cloud].state(), "remote_root": cfg.roots(cloud).backups,
+                    "archive_root": cfg.roots(cloud).archive}
+            for cloud, info in CLOUDS.items()}
 
 
-@route("PUT", "/api/settings")
+@route("PUT", "/api/clouds/<cloud>/settings")
 def change_settings(r: Request):
-    r.app.service.update_settings("proton", r.text("remote_root").rstrip("/"), r.text("archive_root").rstrip("/"))
-    return settings(r)
-
-
-@route("GET", "/api/proton")
-def proton(r: Request):
-    return {"connection": r.app.connections["proton"].state(), "login": r.app.logins["proton"].state()}
-
-
-@route("POST", "/api/proton/login")
-def proton_login(r: Request):
-    r.app.logins["proton"].start()
+    r.app.service.update_settings(r.params["cloud"], r.text("remote_root").rstrip("/"),
+                                  r.text("archive_root").rstrip("/"))
     return {}
 
 
-@route("POST", "/api/proton/cancel")
-def proton_cancel(r: Request):
-    r.app.logins["proton"].cancel()
+def _cli_is_free(r: Request) -> str:
+    cloud = r.params["cloud"]
+    if r.app.service.uses(cloud):
+        raise ApiError(409, f"Gerade läuft ein Job mit {CLOUDS[cloud].short}. Warte, bis er fertig ist.")
+    return cloud
+
+
+@route("POST", "/api/clouds/<cloud>/cli")
+def load_cli(r: Request):
+    cloud, wanted = _cli_is_free(r), r.text("version")
+    if wanted == "tested":
+        release = clis.tested(cloud)
+    elif wanted == "latest":
+        # Geladen wird genau das, was der Nutzer gesehen und bestätigt hat.
+        release = r.app.offers.get(cloud)
+        if not release or release.version != r.text("number"):
+            raise ApiError(409, "Diese Angabe ist nicht mehr aktuell. Suche noch einmal nach der neuesten Version.")
+    else:
+        raise ApiError(400, "Unbekannte Version.")
+    if not r.app.installers[cloud].start(release):
+        raise ApiError(409, f"Die {clis.name(cloud)} wird gerade schon geladen.")
+    return {}
+
+
+@route("POST", "/api/clouds/<cloud>/cli/latest")
+def latest_cli(r: Request):
+    cloud = r.params["cloud"]
+    release = r.app.offers[cloud] = clis.latest(cloud)
+    return {"version": release.version, "tested": release.version == clis.state(cloud)["tested"]}
+
+
+@route("POST", "/api/clouds/<cloud>/cli/rollback")
+def previous_cli(r: Request):
+    cloud = _cli_is_free(r)
+    try:
+        clis.rollback(cloud)
+    except CloudError as exc:
+        raise ApiError(409, str(exc))
+    r.app.connections[cloud].refresh()
+    return {}
+
+
+def _secret(r: Request, name: str) -> str:
+    value = r.text(name)
+    if not value or len(value) > 1000 or any(ord(c) < 32 for c in value):
+        raise ApiError(400, "Bitte gib E-Mail und Passwort an.")
+    return value
+
+
+@route("POST", "/api/clouds/<cloud>/login")
+def cloud_login(r: Request):
+    login = r.app.logins[r.params["cloud"]]
+    if isinstance(login, ProtonLogin):
+        login.start()
+    else:
+        email, password = _secret(r, "email").strip(), _secret(r, "password")
+        login.start(email, password, _secret(r, "code").strip() if r.body.get("code") else "")
+    return {}
+
+
+@route("POST", "/api/clouds/<cloud>/cancel")
+def cancel_login(r: Request):
+    r.app.logins[r.params["cloud"]].cancel()
     return {}

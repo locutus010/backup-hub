@@ -12,7 +12,8 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from backup_hub.browse import Missing, NoSpace
-from backup_hub.cloud import AuthError, CloudError, NotFoundError
+from backup_hub.clis import Installer
+from backup_hub.cloud import CLOUDS, CloudError, NotFoundError
 from backup_hub.config import UnknownJob
 from backup_hub.login import Connection, FilenLogin, ProtonLogin
 from backup_hub.service import Busy, Service
@@ -36,6 +37,7 @@ log = logging.getLogger("backup_hub.web")
 
 
 def _pattern(path: str) -> re.Pattern[str]:
+    path = path.replace("<cloud>", f"(?P<cloud>{'|'.join(CLOUDS)})")
     return re.compile(path.replace("<id>", r"(?P<id>[\w-]{1,64})").replace("<n>", r"(?P<n>\d{1,15})"), re.ASCII)
 
 
@@ -55,7 +57,8 @@ def create_server(host: str, port: int, service: Service, auth: Auth,
     connections = {cloud: Connection(cloud) for cloud in logins}
     for cloud, login in logins.items():
         login.on_connected = connections[cloud].refresh
-    app = App(service, auth, logins, connections)
+    installers = {cloud: Installer(cloud, connections[cloud].refresh) for cloud in logins}
+    app = App(service, auth, logins, connections, installers)
     static = _static()
     shutil.rmtree(api.downloads_folder(), ignore_errors=True)  # Reste eines harten Abbruchs
     api.downloads_folder().mkdir(parents=True)
@@ -100,14 +103,12 @@ def create_server(host: str, port: int, service: Service, auth: Auth,
                 self._error(404, "Diesen Job gibt es nicht.")
             except Busy as exc:
                 self._error(409, str(exc))
-            except AuthError:
-                self._error(409, "Proton ist nicht verbunden.")
             except Missing as exc:
                 self._error(404, str(exc))
             except NotFoundError:
                 self._error(404, "In der Cloud nicht gefunden.")
             except CloudError as exc:
-                self._error(502, f"Proton antwortet nicht wie erwartet: {exc}")
+                self._error(502, str(exc))
             except NoSpace as exc:
                 self._error(507, str(exc))
             except ValueError as exc:

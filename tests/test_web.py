@@ -1,3 +1,4 @@
+import hashlib
 import http.client
 import json
 import logging
@@ -6,16 +7,19 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
-from backup_hub import config
+from backup_hub import clis, config
+from backup_hub.cloud import CloudError
 from backup_hub.config import Config, Source, SyncPair
 from backup_hub.db import Database
 from backup_hub.login import all_logins
 from backup_hub.service import Service
 from backup_hub.web import api, server
 from backup_hub.web.auth import Auth
+from tests.conftest import FAKE_FILEN, FILEN_ACCOUNT
 
 PW = "ein langes Passwort"
 
@@ -113,7 +117,7 @@ def test_every_api_address_needs_login(web):
     public = {("GET", "/health"), ("GET", "/api/state"), ("POST", "/api/setup"), ("POST", "/api/login")}
     checked = 0
     for route in api.ROUTES:
-        path = route.path.replace("<id>", "0123abcd").replace("<n>", "1")
+        path = route.path.replace("<id>", "0123abcd").replace("<n>", "1").replace("<cloud>", "filen")
         if (route.method, route.path) in public:
             assert route.public
             continue
@@ -224,14 +228,14 @@ def test_cloud_folders(web, remote):
     remote.folder("/my-files/B/x")
     remote.folder("/my-files/a")
     remote.put("/my-files/datei.txt", "x")
-    answer = web("GET", "/api/folders/cloud")[1]
+    answer = web("GET", "/api/folders/cloud?cloud=proton")[1]
     assert [f["name"] for f in answer["folders"]] == ["a", "B"] and answer["parent"] is None
-    assert web("GET", "/api/folders/cloud?path=/my-files/B")[1]["folders"] == [{"name": "x", "path": "/my-files/B/x"}]
-    assert web("GET", "/api/folders/cloud?path=/my-files/fehlt")[0] == 404
-    assert web("GET", "/api/folders/cloud?path=/shared-with-me")[0] == 400
-    assert web("GET", "/api/folders/cloud?path=/my-files/../x")[0] == 400
+    assert web("GET", "/api/folders/cloud?cloud=proton&path=/my-files/B")[1]["folders"] == [{"name": "x", "path": "/my-files/B/x"}]
+    assert web("GET", "/api/folders/cloud?cloud=proton&path=/my-files/fehlt")[0] == 404
+    assert web("GET", "/api/folders/cloud?cloud=proton&path=/shared-with-me")[0] == 400
+    assert web("GET", "/api/folders/cloud?cloud=proton&path=/my-files/../x")[0] == 400
     remote.patch(logged_in=False)
-    status, answer = web("GET", "/api/folders/cloud")
+    status, answer = web("GET", "/api/folders/cloud?cloud=proton")
     assert status == 409 and "Proton" in answer["error"]
 
 
@@ -261,13 +265,18 @@ def test_run_details_and_paging(web):
     assert web("GET", f"/api/runs/{first[0]['id']}")[1]["deletions"] == [["auf dem NAS löschen", "a"]]
 
 
-def test_settings(web):
-    assert web("GET", "/api/settings")[1]["archive_root"] == "/my-files/backup/archive"
+def test_settings(web, nas):
+    assert web("GET", "/api/settings")[1] == {"nas_root": str(nas)}
+    assert web("GET", "/api/clouds")[1]["proton"]["archive_root"] == "/my-files/backup/archive"
     values = {"remote_root": "/my-files/x/nas", "archive_root": "/my-files/x/alt"}
-    assert web("PUT", "/api/settings", values)[0] == 200
-    assert config.load().archive_root == "/my-files/x/alt"
+    assert web("PUT", "/api/clouds/proton/settings", values)[0] == 200
+    assert web("PUT", "/api/clouds/filen/settings", {"remote_root": "/x/nas", "archive_root": "/x/alt/"})[0] == 200
+    cfg = config.load()
+    assert (cfg.archive_root, cfg.filen.archive) == ("/my-files/x/alt", "/x/alt")
+    assert web("GET", "/api/clouds")[1]["filen"]["archive_root"] == "/x/alt"
     for bad in ("/etc", "/my-files/../x", "/my-files/"):
-        assert web("PUT", "/api/settings", values | {"archive_root": bad})[0] == 400
+        assert web("PUT", "/api/clouds/proton/settings", values | {"archive_root": bad})[0] == 400
+    assert web("PUT", "/api/clouds/filen/settings", {"remote_root": "x", "archive_root": "/x/alt"})[0] == 400
 
 
 def test_password_change(web):
@@ -320,11 +329,11 @@ def test_wrong_method_and_unknown_address(web):
 
 def test_proton_login_over_http(web, remote):
     remote.patch(logged_in=False)
-    assert web("POST", "/api/proton/login")[0] == 200
-    wait(lambda: web("GET", "/api/proton")[1]["login"]["url"])
+    assert web("POST", "/api/clouds/proton/login")[0] == 200
+    wait(lambda: web("GET", "/api/clouds")[1]["proton"]["login"]["url"])
     remote.patch(approve=True)
-    wait(lambda: web("GET", "/api/proton")[1]["login"]["state"] == "connected")
-    wait(lambda: web("GET", "/api/proton")[1]["connection"]["connected"])
+    wait(lambda: web("GET", "/api/clouds")[1]["proton"]["login"]["state"] == "connected")
+    wait(lambda: web("GET", "/api/clouds")[1]["proton"]["connection"]["connected"])
 
 
 def test_sync_job_and_approval(web, nas, remote):
@@ -474,7 +483,182 @@ def test_web_creates_home_and_temporary_folder(nas, tmp_path, monkeypatch):
 def test_broken_config_is_explained_everywhere(saved):
     config.config_path().write_text("[general\nkaputt")
     assert "ungültig" in saved("GET", "/api/status")[1]["config_error"]
-    for path in ("/api/settings", f"/api/jobs/{saved.job}/files"):
+    for path in ("/api/clouds", f"/api/jobs/{saved.job}/files"):
         status, answer = saved("GET", path)
         assert status == 400 and "Konfiguration ungültig" in answer["error"]
     assert saved("GET", "/api/runs")[1]["runs"][0]["job_name"] == "Unbekannter Job"
+
+
+# --- Beide Clouds
+
+NEW = [("GET", "/api/clouds"), *(("POST", f"/api/clouds/filen/{end}") for end in
+                                 ("cli", "cli/latest", "cli/rollback", "login", "cancel")),
+       ("PUT", "/api/clouds/filen/settings")]
+
+
+def test_clouds_need_session_and_origin(web):
+    for method, path in NEW:
+        assert web(method, path, Cookie="bh_session=erfunden")[0] == 401
+        if method != "GET":
+            assert web(method, path, Origin="http://boese.example")[0] == 403
+    assert {(r.method, r.path.replace("<cloud>", "filen")) for r in api.ROUTES if "clouds" in r.path} == set(NEW)
+
+
+def test_unknown_cloud_is_404(web):
+    for method, path in NEW[1:]:
+        assert web(method, path.replace("filen", "dropbox"))[0] == 404
+
+
+@pytest.fixture
+def offers(monkeypatch, tmp_path):
+    """Zwei Fassungen der Filen-CLI, die ohne Netz geladen werden."""
+    monkeypatch.delenv("FILEN_CLI")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    program = Path(FAKE_FILEN).read_bytes()
+    digest = hashlib.sha256(program).hexdigest()
+
+    def download(release, target):
+        if release.version == "6.6.6":
+            raise CloudError("Prüfsumme stimmt nicht.")
+        target.write_bytes(program)
+
+    offers = {"latest": "0.0.37"}
+    monkeypatch.setattr(clis, "_download", download)
+    monkeypatch.setattr(clis, "tested", lambda cloud: clis.Release("0.0.36", "https://x", "sha256", digest))
+    monkeypatch.setattr(clis, "latest", lambda cloud: clis.Release(offers["latest"], "https://x", "sha256", digest))
+    return offers
+
+
+def filen(web):
+    return web("GET", "/api/clouds")[1]["filen"]
+
+
+def test_cli_is_loaded_and_switched_back(web, offers, filen_cloud):
+    assert filen(web)["cli"]["source"] == "none" and web("GET", "/api/status")[1]["clouds"]["filen"]["cli"] is False
+    assert web("POST", "/api/clouds/filen/cli/rollback")[0] == 409
+    assert web("POST", "/api/clouds/filen/cli", {"version": "tested"})[0] == 200
+    wait(lambda: filen(web)["cli"]["version"] == "0.0.36" and filen(web)["install"]["state"] == "idle")
+    wait(lambda: filen(web)["connection"]["connected"])  # gleich neu geprüft
+    assert web("GET", "/api/status")[1]["clouds"]["filen"]["cli"] is True
+    assert web("POST", "/api/clouds/filen/cli/latest") == (200, {"version": "0.0.37", "tested": False})
+    assert web("POST", "/api/clouds/filen/cli", {"version": "latest", "number": "0.0.37"})[0] == 200
+    wait(lambda: filen(web)["cli"]["version"] == "0.0.37" and filen(web)["install"]["state"] == "idle")
+    assert web("POST", "/api/clouds/filen/cli/rollback")[0] == 200
+    assert (filen(web)["cli"]["version"], filen(web)["cli"]["previous"]) == ("0.0.36", "0.0.37")
+
+
+def test_only_the_shown_version_is_installed(web, offers):
+    body = {"version": "latest", "number": "0.0.37"}
+    assert web("POST", "/api/clouds/filen/cli", body)[0] == 409  # noch gar nicht gesucht
+    web("POST", "/api/clouds/filen/cli/latest")
+    offers["latest"] = "0.0.38"
+    web("POST", "/api/clouds/filen/cli/latest")  # etwa in einem zweiten Browserfenster
+    assert web("POST", "/api/clouds/filen/cli", body)[0] == 409
+    assert web("POST", "/api/clouds/filen/cli", {"version": "irgendeine"})[0] == 400
+    assert filen(web)["cli"]["source"] == "none"
+
+
+def test_failed_download_is_explained(web, offers):
+    offers["latest"] = "6.6.6"
+    web("POST", "/api/clouds/filen/cli/latest")
+    web("POST", "/api/clouds/filen/cli", {"version": "latest", "number": "6.6.6"})
+    wait(lambda: filen(web)["install"]["state"] == "failed")
+    assert filen(web)["install"]["message"] == "Prüfsumme stimmt nicht."
+
+
+def test_cli_change_waits_for_running_job(web, nas, offers, monkeypatch):
+    monkeypatch.setattr(web.service, "uses", lambda cloud: cloud == "filen")
+    for path, body in (("cli", {"version": "tested"}), ("cli/rollback", {})):
+        status, answer = web("POST", f"/api/clouds/filen/{path}", body)
+        assert status == 409 and "Filen" in answer["error"]
+
+
+def test_service_knows_which_cloud_is_in_use(web, nas, remote, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr("backup_hub.service.execute_job", lambda *a, **k: release.wait(10) and 1 / 0)
+    path = f"/api/jobs/{web('POST', '/api/jobs', job(nas))[1]['id']}"
+    assert not web.service.uses("proton")
+    web("POST", f"{path}/run")
+    wait(lambda: web.service.uses("proton"))
+    assert not web.service.uses("filen")
+    release.set()
+    wait(lambda: not web.service.uses("proton"))
+
+
+@pytest.mark.parametrize("body", [{}, {"email": "", "password": "x"}, {"email": "a@example.invalid", "password": ""},
+                                  {"email": "a@example.invalid", "password": 5},
+                                  {"email": "a@example.invalid", "password": "x\0y"},
+                                  {"email": "a@example.invalid", "password": "x", "code": 1},
+                                  {"email": "a@example.invalid", "password": "x" * 2000}])
+def test_filen_login_body_is_checked(web, filen_cloud, body):
+    assert web("POST", "/api/clouds/filen/login", body)[0] == 400
+    assert filen(web)["login"]["state"] == "idle"
+
+
+def test_filen_login_is_not_logged(web, filen_cloud, tmp_path, caplog):
+    caplog.set_level(logging.DEBUG)
+    (tmp_path / "filen/.filen-cli-auth-config").unlink()
+    assert web("POST", "/api/clouds/filen/login", FILEN_ACCOUNT | {"password": "falsch-geheim"})[0] == 200
+    wait(lambda: filen(web)["login"]["state"] == "failed")
+    assert web("POST", "/api/clouds/filen/login", FILEN_ACCOUNT)[0] == 200
+    wait(lambda: filen(web)["connection"]["connected"])
+    assert filen(web)["login"]["state"] == "connected"
+    for secret in ("falsch-geheim", *FILEN_ACCOUNT.values()):
+        assert secret not in caplog.text + json.dumps(web("GET", "/api/clouds")[1])
+
+
+def test_job_with_filen(web, nas, remote, filen_cloud):
+    status, created = web("POST", "/api/jobs", job(nas, cloud="filen"))
+    assert (status, created["cloud"]) == (200, "filen")
+    path = f"/api/jobs/{created['id']}"
+    web("POST", f"{path}/run")
+    wait(lambda: filen_cloud.files)
+    idle(web)
+    assert "/backup/nas/doku/a.txt" in filen_cloud.files and remote.files == {}
+    assert "a.txt" in [e["name"] for e in web("GET", f"{path}/files")[1]["entries"]]
+    assert web("PUT", path, job(nas, name="Neu"))[1]["cloud"] == "filen"  # ohne Angabe bleibt sie
+    assert web("PUT", path, job(nas, cloud="proton"))[0] == 400
+    assert web("POST", "/api/jobs", job(nas, cloud="dropbox"))[0] == 400
+    assert web("POST", "/api/jobs", job(nas, cloud=5))[0] == 400
+    assert web("POST", "/api/jobs", job(nas, remote_path="anders"))[1]["cloud"] == "proton"
+
+
+def test_folders_per_cloud(web, remote, filen_cloud):
+    remote.folder("/my-files/P")
+    filen_cloud.folder("/F/innen")
+    listed = web("GET", "/api/folders/cloud?cloud=proton")[1]
+    assert (listed["path"], listed["parent"], [f["path"] for f in listed["folders"]]) == ("/my-files", None, ["/my-files/P"])
+    top = web("GET", "/api/folders/cloud?cloud=filen")[1]
+    assert top == {"path": "/", "parent": None, "folders": [{"name": "F", "path": "/F"}]}
+    below = web("GET", "/api/folders/cloud?cloud=filen&path=/F")[1]
+    assert below == {"path": "/F", "parent": "/", "folders": [{"name": "innen", "path": "/F/innen"}]}
+    assert web("GET", "/api/folders/cloud?cloud=filen&path=/F/innen")[1]["parent"] == "/F"
+    for bad in ("cloud=filen&path=/F/../x", "cloud=filen&path=F", "cloud=filen&path=//F", "cloud=proton&path=/F",
+                "cloud=dropbox", ""):
+        assert web("GET", f"/api/folders/cloud?{bad}")[0] == 400, bad
+
+
+def test_errors_name_the_right_cloud(web, remote, filen_cloud):
+    filen_cloud.patch(expired=True)
+    assert web("GET", "/api/folders/cloud?cloud=filen") == (409, {"error": "Filen ist nicht verbunden."})
+    filen_cloud.patch(expired=False, offline=True)
+    status, answer = web("GET", "/api/folders/cloud?cloud=filen")
+    assert status == 502 and answer["error"].startswith("Filen antwortet nicht wie erwartet")
+    remote.patch(logged_in=False)
+    assert web("GET", "/api/folders/cloud?cloud=proton") == (409, {"error": "Proton ist nicht verbunden."})
+
+
+def test_missing_cli_points_to_the_settings(web, monkeypatch, filen_cloud, tmp_path):
+    monkeypatch.delenv("FILEN_CLI")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    status, answer = web("GET", "/api/folders/cloud?cloud=filen")
+    assert status == 409 and "Einstellungen" in answer["error"] and "antwortet nicht" not in answer["error"]
+
+
+def test_status_names_both_clouds(web, remote, filen_cloud):
+    wait(lambda: all(c["connected"] for c in web("GET", "/api/status")[1]["clouds"].values()))
+    assert web("GET", "/api/status")[1]["clouds"] == {
+        "proton": {"label": "Proton Drive", "connected": True, "message": "", "cli": True},
+        "filen": {"label": "Filen", "connected": True, "message": "", "cli": True}}

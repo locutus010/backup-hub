@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import os
 import platform
 import re
@@ -15,10 +16,13 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlsplit
 
 from backup_hub import config
 from backup_hub.cloud import CLOUDS, CliMissing, CloudError
+
+log = logging.getLogger("backup_hub.clis")
 
 MAX_BYTES = 400 * 1024 * 1024
 IDLE_TIMEOUT = 60
@@ -196,6 +200,42 @@ def rollback(cloud: str) -> None:
         if not previous:
             raise CloudError(f"Es gibt keine vorige Version der {name(cloud)}.")
         _activate(cloud, previous)
+
+
+class Installer:
+    """Lädt eine CLI im Hintergrund, damit die Oberfläche nicht darauf wartet."""
+
+    def __init__(self, cloud: str, on_done: Callable[[], None] = lambda: None):
+        self.cloud, self.on_done = cloud, on_done
+        self._lock = threading.Lock()
+        self._state = {"state": "idle", "message": ""}
+
+    def state(self) -> dict:
+        with self._lock:
+            return dict(self._state)
+
+    def start(self, release: Release) -> bool:
+        """False, wenn gerade schon geladen wird."""
+        with self._lock:
+            if self._state["state"] == "loading":
+                return False
+            self._state = {"state": "loading", "message": ""}
+        threading.Thread(target=self._run, args=(release,), daemon=True).start()
+        return True
+
+    def _run(self, release: Release) -> None:
+        try:
+            install(self.cloud, release)
+            state = {"state": "idle", "message": ""}
+        except CloudError as exc:
+            state = {"state": "failed", "message": str(exc)}
+        except Exception as exc:
+            log.exception("Unerwarteter Fehler beim Laden der %s", name(self.cloud))
+            state = {"state": "failed", "message": f"Unerwarteter Fehler: {type(exc).__name__}"}
+        with self._lock:
+            self._state = state
+        if state["state"] == "idle":
+            self.on_done()
 
 
 class _exclusive:
