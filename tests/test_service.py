@@ -379,3 +379,13 @@ def test_interrupted_run_is_closed_on_start(env):
 
 def test_schedule_words(env):
     assert (env.job("a")["schedule_text"], env.job("a")["kind"]) == ("Täglich um 03:00", "backup")
+
+
+def test_check_stopped_by_the_user_is_no_error(env):
+    env.runner.gates["a"] = threading.Event()
+    env.service.check_job("a")
+    wait(lambda: env.job("a")["progress"])
+    env.service.cancel("a")
+    env.runner.gates["a"].set()
+    env.idle()
+    assert env.job("a")["check"] is None

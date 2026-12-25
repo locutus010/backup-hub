@@ -34,9 +34,13 @@ def execute_job(cfg: Config, job: Job, db: Database, client: Cloud, *, console: 
 
     with RunLock(config.state_dir() / LOCKS[mode]):
         if dry_run:
-            log = _logger([logging.StreamHandler(sys.stderr)] if console else [])
+            # Ein Probelauf hat kein eigenes Log. In der Oberfläche landen seine Fehler im Log des Containers.
+            log = _logger([logging.StreamHandler(sys.stderr)], logging.INFO if console else logging.WARNING)
             result = work(log)
-            log.info("%s", result.message)
+            if result.status == "failed":
+                log.error("%s: %s", job.name, result.message)
+            else:
+                log.info("%s", result.message)
             return result
         db.abort_stale_runs(mode)
         logs = config.state_dir() / "logs"
@@ -78,8 +82,8 @@ def _finish(db: Database, run_id: int, r: Result, log: logging.Logger) -> None:
                   failed=r.failed, message=r.message, details=json.dumps(details) if details else "")
 
 
-def _logger(handlers: list[logging.Handler]) -> logging.Logger:
-    log = logging.Logger("backup_hub", logging.INFO)
+def _logger(handlers: list[logging.Handler], level: int = logging.INFO) -> logging.Logger:
+    log = logging.Logger("backup_hub", level)
     for handler in handlers:
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         log.addHandler(handler)

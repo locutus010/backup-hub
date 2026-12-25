@@ -205,6 +205,8 @@ class Service:
                         again = replace(order, not_before=self.clock() + LOCKED_WAIT, progress=None)
                         self._waiting[kind(job)].insert(0, again)
                 return
+        if order.check and result.status == "stopped":
+            return  # selbst angehalten, dazu gibt es nichts zu melden
         if order.check:
             self._checks[job.id] = {"at": self.clock().isoformat(timespec="seconds"), "status": result.status,
                                     "message": result.message, "planned": result.planned[:SHOWN],

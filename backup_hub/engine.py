@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-from backup_hub.cloud import (AuthError, Cancelled, Cloud, CloudError, Node, NotFoundError,
+from backup_hub.cloud import (AuthError, Cancelled, CliMissing, Cloud, CloudError, Node, NotFoundError,
                               UnsupportedNameError)
 from backup_hub.config import Config, Source
 from backup_hub.db import Database
@@ -16,6 +16,7 @@ from backup_hub.diff import ARCHIVE_FORMAT, FileStat, archive_dir, compute_diff,
 
 RETRIES = 3
 RETRY_SLEEP = 2.0
+RECONNECT = (15.0, 45.0, 60.0)  # Pausen, wenn die Cloud beim Start eines Laufs nicht erreichbar ist
 BATCH_FILES = 50
 BATCH_BYTES = 256 * 1024 * 1024
 
@@ -60,16 +61,40 @@ def _check_sources(cfg: Config) -> str | None:
     return None
 
 
+def _login_problem(client: Cloud) -> str | None:
+    return None if client.check_session() else f"Anmeldung bei {client.info.label} abgelaufen — bitte neu anmelden."
+
+
 def _preflight(cfg: Config, client: Cloud) -> str | None:
     problem = _check_sources(cfg)
     if problem:
         return problem
     try:
-        if not client.check_session():
-            return f"Anmeldung bei {client.info.label} abgelaufen — bitte neu anmelden."
+        return _login_problem(client)
     except CloudError as exc:
         return f"{client.info.label} nicht erreichbar: {exc}"
-    return None
+
+
+def _connect(cfg: Config, client: Cloud, log: logging.Logger,
+             on_progress: Callable[[Progress], None] | None) -> str | None:
+    """Preflight am Anfang eines Laufs. Noch ist nichts geändert, deshalb wartet er einen kurzen Ausfall der Cloud ab."""
+    label = client.info.label
+    show = on_progress or (lambda progress: None)
+    for attempt, seconds in enumerate(RECONNECT, 1):
+        problem = _check_sources(cfg)
+        if problem:
+            return problem
+        try:
+            return _login_problem(client)
+        except CliMissing as exc:
+            return str(exc)
+        except CloudError as exc:
+            log.warning("%s nicht erreichbar: %s Neuer Versuch (%d von %d) in %d Sekunden.",
+                        label, exc, attempt, len(RECONNECT), seconds)
+        show(Progress(0, 0, f"{label} ist gerade nicht erreichbar, neuer Versuch folgt …"))
+        client.pause(seconds)
+        show(Progress(0, 0, ""))
+    return _preflight(cfg, client)
 
 
 def _printable(text: str) -> str:
@@ -137,7 +162,10 @@ def _groups(uploads: list[_Upload]) -> list[list[_Upload]]:
 def run_backup(cfg: Config, db: Database, client: Cloud, log: logging.Logger,
                on_progress: Callable[[Progress], None] | None = None,
                now: datetime | None = None, *, dry_run: bool = False) -> RunResult:
-    problem = _preflight(cfg, client)
+    try:
+        problem = _connect(cfg, client, log, on_progress)
+    except Cancelled:
+        return RunResult("stopped", "Angehalten.")
     if problem:
         return RunResult("failed", problem)
 

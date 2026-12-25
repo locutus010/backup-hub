@@ -95,7 +95,7 @@ def run_sync(cfg: Config, db: Database, client: Cloud, log: logging.Logger, *,
     """approved: Löschungen (Aktion, Pfad), die der Nutzer gesehen und freigegeben hat."""
     run = _Run(cfg, db, client, log, on_progress, now or datetime.now())
     try:
-        run.preflight()
+        run.connect()
         plans = [_plan(pair, db, client, log) for pair in cfg.sync]
         problem = engine._check_sources(run.folders)
         if problem:  # ein NAS, das beim Auflisten verschwand, darf nicht als leer gelten
@@ -224,8 +224,14 @@ class _Run:
         self.result = SyncResult()
         self.total = self.done = 0
 
+    def connect(self) -> None:
+        self._stop_on(engine._connect(self.folders, self.client, self.log, self.on_progress))
+
     def preflight(self) -> None:
-        problem = engine._preflight(self.folders, self.client)
+        self._stop_on(engine._preflight(self.folders, self.client))
+
+    @staticmethod
+    def _stop_on(problem: str | None) -> None:
         if problem:
             raise _Stop(problem)
 

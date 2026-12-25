@@ -124,9 +124,11 @@ export function jobsView(main, { refresh }) {
     } else if (job.state === "queued") {
       state = h("p", { class: "soft" }, "Wartet, bis der laufende Job fertig ist");
     } else {
-      const busy = progress && progress.total;
-      const words = { checking: "Vergleicht NAS und Cloud, ohne etwas zu ändern …", stopping: "Wird angehalten, sobald der aktuelle Schritt fertig ist …" }[job.state]
-        ?? (busy ? `${progress.done.toLocaleString("de-DE")} von ${count(progress.total, "Datei", "Dateien")} erledigt` : "Vergleicht NAS und Cloud …");
+      const busy = Boolean(progress?.total);
+      let words = job.state === "checking" ? "Vergleicht NAS und Cloud, ohne etwas zu ändern …" : "Vergleicht NAS und Cloud …";
+      if (job.state === "stopping") words = "Wird angehalten, sobald der aktuelle Schritt fertig ist …";
+      else if (busy) words = `${progress.done.toLocaleString("de-DE")} von ${count(progress.total, "Datei", "Dateien")} erledigt`;
+      else if (progress?.current) words = progress.current; // die Cloud ist gerade nicht erreichbar
       state = h("div", {}, h("progress", { class: job.kind, max: busy ? progress.total : undefined, value: busy ? progress.done : undefined, "aria-label": `Fortschritt ${job.name}` }),
         h("p", {}, words), busy && progress.current && h("span", { class: "busy-file soft small" }, progress.current));
     }

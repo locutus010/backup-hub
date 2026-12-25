@@ -36,7 +36,7 @@ Backup (`plans/2026-07-12-protonback.md`), Sync (`plans/2026-12-23-sync.md`) und
 Filen als zweiter Anbieter und CLIs außerhalb des Images: `plans/2026-12-25-filen.md`, Design `specs/2026-12-25-filen-design.md`.
 Die früher geplante Terminal-Oberfläche und der systemd-Timer sind entfallen, die Weboberfläche ersetzt beide.
 Backup, Sync und Weboberfläche sind am echten Proton-Konto getestet, Backup und Sync auch am echten Filen-Konto (nur in
-`/backup-hub-test`). Offen sind der Betrieb im Container auf dem NAS und die Anmeldung bei Filen mit E-Mail, Passwort und 2FA.
+`/backup-hub-test`). Den Container mit Filen hat der Nutzer selbst getestet, er läuft „soweit"; der Dauerbetrieb muss sich noch zeigen.
 
 **Image und Release:** `.github/workflows/image.yml` testet jeden Push auf `main` und startet das Image mit `compose.yaml`
 (`tests/smoke-image.sh`). Nach `ghcr.io/locutus010/backup-hub` kommt es nur mit einem GitHub-Release `vX.Y.Z`, dessen Nummer zu
@@ -94,6 +94,7 @@ nur nach nachweislich gelungener Aktion geschrieben, denn aus ihm folgen später
 - **Preflight vor jeder Remote-Änderung.** Fehlt ein Mount (`os.path.ismount`) oder ist die
   Anmeldung bei der Cloud abgelaufen, bricht der Lauf ab, *bevor* irgendetwas archiviert oder gelöscht wird.
   Ein leerer Mount darf nie als „alles gelöscht" durchgehen, ein nicht lesbarer Ordner auch nicht.
+  Nur am Anfang eines Laufs wartet `engine._connect` einen Ausfall der Cloud ab (`RECONNECT`), mitten im Lauf bricht er ab.
 - **Kein Löschen und kein Überschreiben ohne Archiv (Backup).** Schlägt Kopieren oder Verschieben ins Archiv fehl, bleiben
   Datei und Indexeintrag stehen, und die neue Fassung wird nicht hochgeladen. `filesystem delete` und `empty-trash` ruft das Tool nie auf, bei Filen nie
   `rm --no-trash`, `trash delete` und `trash empty`.

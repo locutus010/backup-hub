@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -94,6 +95,14 @@ class Cloud(ABC):
     def check_cancelled(self) -> None:
         if self._cancel and self._cancel.is_set():
             raise Cancelled
+
+    def pause(self, seconds: float) -> None:
+        """Wartet, lässt sich dabei aber anhalten."""
+        if self._cancel:
+            self._cancel.wait(seconds)
+        else:
+            time.sleep(seconds)
+        self.check_cancelled()
 
     @abstractmethod
     def _nodes(self, path: str) -> list[Node]: ...

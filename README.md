@@ -128,6 +128,7 @@ unter [Releases](https://github.com/locutus010/backup-hub/releases).
 | „Der Config-Ordner erlaubt keine Programme" | `/config` liegt auf einem Laufwerk mit `noexec`, nimm einen anderen Ordner |
 | Filen: „Dein Konto braucht einen 2FA-Code" | Den aktuellen Code aus deiner Authenticator-App mit eingeben |
 | `port is already allocated` | Links den Port ändern, etwa `"8766:8765"` |
+| Job: „nicht erreichbar" | Backup Hub versucht es beim Start etwa zwei Minuten lang selbst erneut. Bleibt es dabei, Internet und Status des Anbieters prüfen. Der Grund steht unter *Läufe* im Log, bei „Prüfen" in `docker logs backup-hub` |
 | Job: Ordner nicht eingebunden oder leer | Pfad links vom Doppelpunkt prüfen, danach den Stack neu starten |
 
 **Passwort vergessen:**

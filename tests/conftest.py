@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from backup_hub import engine
+
 FAKE = str(Path(__file__).parent / "fakes" / "proton-drive")
 FAKE_FILEN = str(Path(__file__).parent / "fakes" / "filen")
 FILEN_ACCOUNT = {"email": "test@example.invalid", "password": "geheim-nur-im-test"}
@@ -61,6 +63,7 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FILEN_CLI", FAKE_FILEN)
     monkeypatch.setenv("FILEN_CLI_DATA_DIR", str(tmp_path / "filen"))
     monkeypatch.setenv("FAKE_FILEN", str(tmp_path / "fehlt.json"))
+    monkeypatch.setattr(engine, "RECONNECT", (0.0, 0.0, 0.0))
 
 
 @pytest.fixture
