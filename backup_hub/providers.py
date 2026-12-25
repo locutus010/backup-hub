@@ -3,12 +3,11 @@ from __future__ import annotations
 
 import threading
 
-from backup_hub.cloud import CliMissing, Cloud
+from backup_hub.cloud import Cloud
+from backup_hub.filen import FilenClient
 from backup_hub.proton import ProtonClient
 
 
 def open_client(cloud: str, cancel: threading.Event | None = None) -> Cloud:
     """Mit „with" benutzen, manche Clients halten einen Prozess offen."""
-    if cloud == "proton":
-        return ProtonClient(cancel=cancel)
-    raise CliMissing("Filen ist noch nicht angebunden.")
+    return FilenClient(cancel) if cloud == "filen" else ProtonClient(cancel=cancel)

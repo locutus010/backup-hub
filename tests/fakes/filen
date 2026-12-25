@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Fake der Filen-CLI 0.0.36. Remote-Zustand als JSON in $FAKE_FILEN, die Eigenheiten stehen in docs/filen-cli-findings.md.
+
+{"folders": ["", "/a"],                          # "" ist die Wurzel
+ "files": {"/a/x.txt": ["alt", "neu"]},          # Inhalt je Fassung, letzte = aktuell
+ "uids": {"/a/x.txt": "k7"}, "mtimes": {...}, "serial": 7,
+ "trashed": {},                                  # Papierkorb: Pfad -> Fassungen
+ "fail": {"PUT": 1},                             # die nächsten n Aufrufe scheitern mit 500
+ "refuse": ["/a/x.txt"],                         # MOVE und DELETE lehnen diese Pfade ab
+ "lost_moves": ["/a/x.txt"],                     # MOVE meldet Erfolg, ohne etwas zu tun
+ "cut": ["/a/x.txt"],                            # GET bricht nach der Hälfte ab
+ "wrong_size": ["/a/x.txt"],                     # beim PUT kommt nur die Hälfte an
+ "undecryptable": ["/a/x.txt"], "offline": false, "expired": false,
+ "account": {"email": "...", "password": "...", "code": "..."}}
+"""
+import base64
+import fcntl
+import json
+import os
+import signal
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from email.utils import formatdate
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import quote, unquote, urlsplit
+from xml.sax.saxutils import escape
+
+STATE = Path(os.environ["FAKE_FILEN"])
+AUTH = ".filen-cli-auth-config"
+
+
+def load():
+    return json.loads(STATE.read_text())
+
+
+@contextmanager
+def change():
+    with open(STATE.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = load()
+        yield state
+        draft = STATE.with_suffix(f".{os.getpid()}-{threading.get_ident()}")
+        draft.write_text(json.dumps(state))
+        draft.replace(STATE)
+
+
+def parent(path):
+    return path.rsplit("/", 1)[0]
+
+
+def twin(state, path):
+    """Vorhandener Name, der sich höchstens in Groß- und Kleinschreibung unterscheidet, im selben Ordner."""
+    return next((p for p in [*state["folders"], *state["files"]]
+                 if parent(p) == parent(path) and p.lower() == path.lower()), None) if path else ""
+
+
+def mkdir(state, path):
+    """Wie das Original: Gleiche Namen in anderer Schreibweise ergeben denselben Ordner. Liefert den echten Pfad."""
+    if not path:
+        return ""
+    above = mkdir(state, parent(path))
+    path = f"{above}/{path.rsplit('/', 1)[1]}"
+    there = twin(state, path)
+    if there is None:
+        state["folders"].append(path)
+        state["serial"] += 1
+        state["uids"][path] = f"k{state['serial']}"
+        return path
+    return there
+
+
+def store(state, path, content, mtime):
+    path = f"{mkdir(state, parent(path))}/{path.rsplit('/', 1)[1]}"
+    old = twin(state, path)
+    versions = state["files"].pop(old, []) if old else []
+    if old:
+        state["uids"].pop(old, None)
+    state["files"][path] = [*versions, content]
+    state["serial"] += 1
+    state["uids"][path] = f"k{state['serial']}"
+    state["mtimes"][path] = mtime
+    return path
+
+
+def authenticate():
+    here, data = Path(AUTH), Path(os.environ.get("FILEN_CLI_DATA_DIR", "/nicht/da")) / AUTH
+    if not here.exists() and not data.exists():
+        print("Please enter your Filen credentials:\nEmail: ", end="", flush=True)
+        time.sleep(3600)  # das Original wartet hier ohne Ende
+    state = load()
+    if state.get("offline"):
+        print(f"Error trying to login from {data}: getaddrinfo EAI_AGAIN gateway.filen.io", file=sys.stderr, flush=True)
+    elif state.get("expired"):
+        print(f"Error trying to login from {data}: invalid API key", file=sys.stderr, flush=True)
+    else:
+        return
+    print("Please enter your Filen credentials:\nEmail: ", end="", flush=True)
+    time.sleep(3600)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def answer(self, status, body=b"", headers=None):
+        self.send_response(status)
+        for name, value in ({"Content-Length": str(len(body))} | (headers or {})).items():
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def handle_any(self):
+        self.where = unquote(self.path).rstrip("/")
+        if self.headers.get("Authorization") != self.server.authorization:
+            self.close_connection = True
+            return self.answer(401)
+        with change() as state:
+            if state.get("fail", {}).get(self.command, 0) > 0:
+                state["fail"][self.command] -= 1
+                self.close_connection = True
+                failing = True
+            else:
+                failing = False
+        if failing or load().get("offline"):
+            self.close_connection = True
+            return self.answer(500)
+        getattr(self, f"on_{self.command.lower()}")()
+
+    do_GET = do_PUT = do_PROPFIND = do_PROPPATCH = do_MKCOL = do_MOVE = do_DELETE = handle_any
+
+    # Der Zwischenspeicher des Originals: Pfad -> (Kennung, Größe, Datum)
+    def entry(self, state, path):
+        if path in state["folders"]:
+            return state["uids"].get(path, "wurzel"), None, 0.0
+        return state["uids"][path], len(state["files"][path][-1].encode()), state["mtimes"][path]
+
+    def find(self, state, path):
+        """Sucht mit Unterschied zwischen Groß- und Kleinschreibung und merkt sich Gefundenes."""
+        cache = self.server.cache
+        if path not in cache and (path in state["folders"] or path in state["files"]):
+            cache[path] = self.entry(state, path)
+        return cache.get(path)
+
+    def on_propfind(self):
+        state = load()
+        there = self.find(state, self.where)
+        if not there:
+            return self.answer(404)
+        rows = [(self.where, there)]
+        if self.headers.get("Depth") != "0" and there[1] is None:
+            for path in sorted([*state["folders"], *state["files"]]):
+                if path and parent(path) == self.where:
+                    self.server.cache[path] = self.entry(state, path)
+                    rows.append((path, self.server.cache[path]))
+            for path in self.server.virtual:
+                if parent(path) == self.where:
+                    rows.append((path, ("virtuell", 0, time.time())))
+        xml = ['<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">']
+        for path, (uid, size, mtime) in rows:
+            name = f"CANNOT_DECRYPT_NAME_{uid}" if path in state.get("undecryptable", []) else path.rsplit("/", 1)[-1]
+            kind = "<D:collection/>" if size is None else "<D:file/>"
+            xml.append(f"<D:response><D:href>{escape(quote(path) or '/')}</D:href><D:propstat><D:prop>"
+                       f"<D:getlastmodified>{formatdate(int(mtime), usegmt=True)}</D:getlastmodified>"
+                       f"<D:displayname>{escape(quote(name, safe=''))}</D:displayname>"
+                       f"<D:getcontentlength>{size or 0}</D:getcontentlength><D:getetag>{uid}</D:getetag>"
+                       f"<D:resourcetype>{kind}</D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status>"
+                       "</D:propstat></D:response>")
+        self.answer(207, "".join([*xml, "</D:multistatus>"]).encode(), {"Content-Type": "application/xml; charset=utf-8"})
+
+    def on_put(self):
+        length = int(self.headers["Content-Length"])
+        data = self.rfile.read(length)
+        if len(data) < length:
+            return
+        if not data:
+            self.server.virtual.add(self.where)  # meldet Erfolg, lädt aber nichts hoch
+            return self.answer(201)
+        with change() as state:
+            if self.where in state["folders"]:
+                return self.answer(403)
+            if self.where in state.get("wrong_size", []):
+                data = data[:len(data) // 2]
+            path = store(state, self.where, data.decode(), time.time())
+            self.server.cache[self.where] = self.entry(state, path)
+        self.answer(201)
+
+    def on_mkcol(self):
+        with change() as state:
+            mkdir(state, self.where)
+        self.answer(201)
+
+    def on_proppatch(self):
+        body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        if self.headers.get_content_type() not in ("application/xml", "text/xml"):
+            return self.answer(500)
+        with change() as state:
+            there = self.find(state, self.where)
+            path = twin(state, self.where)
+            if not there or path not in state["files"]:
+                return self.answer(404)
+            text = body.split("getlastmodified>")[1].split("<")[0]
+            state["mtimes"][path] = datetime.fromisoformat(text).timestamp()
+            self.server.cache[self.where] = self.entry(state, path)
+        self.answer(207)
+
+    def on_get(self):
+        state = load()
+        there = self.find(state, self.where)
+        if not there or there[1] is None or self.where not in state["files"]:
+            return self.answer(404)
+        data = state["files"][self.where][-1].encode()
+        if self.where in state.get("cut", []):
+            self.close_connection = True
+            data, size = data[:len(data) // 2], len(data)
+            return self.answer(200, data, {"Content-Length": str(size)})
+        self.answer(200, data)
+
+    def on_move(self):
+        target = self.headers.get("Destination", "")
+        if "127.0.0.1" not in target or not target.startswith("http://"):
+            return self.answer(400)
+        target = unquote(urlsplit(target).path).rstrip("/")
+        with change() as state:
+            if not self.find(state, self.where) or self.where not in state["files"]:
+                return self.answer(404)
+            if target in state["files"] or target in state["folders"]:
+                return self.answer(403)
+            if self.where in state.get("refuse", []):
+                return self.answer(500)
+            if self.where not in state.get("lost_moves", []):
+                target = f"{mkdir(state, parent(target))}/{target.rsplit('/', 1)[1]}"
+                for part in ("files", "uids", "mtimes"):
+                    state[part][target] = state[part].pop(self.where)
+                self.server.cache.pop(self.where)
+        self.answer(201)
+
+    def on_delete(self):
+        with change() as state:
+            if not self.find(state, self.where):
+                return self.answer(404)
+            if self.where in state.get("refuse", []):
+                return self.answer(500)
+            inside = lambda p: p == self.where or p.startswith(self.where + "/")
+            state["trashed"].update({p: v for p, v in state["files"].items() if inside(p)})
+            state["trashed"].setdefault(self.where, [])
+            state["folders"] = [p for p in state["folders"] if not inside(p)]
+            for part in ("files", "uids", "mtimes"):
+                state[part] = {p: v for p, v in state[part].items() if not inside(p)}
+            for path in [p for p in self.server.cache if inside(p)]:
+                del self.server.cache[path]
+        self.answer(200)
+
+
+def webdav(options):
+    authenticate()
+    server = ThreadingHTTPServer((options["--w-hostname"], int(options["--w-port"])), Handler)
+    server.cache, server.virtual = {}, set()
+    server.authorization = "Basic " + base64.b64encode(
+        f"{options['--w-user']}:{options['--w-password']}".encode()).decode()
+    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+    print(f"WebDAV server for {load()['account']['email']} started", flush=True)
+    server.serve_forever()
+
+
+def upload(source, target):
+    authenticate()
+    if load().get("offline"):
+        raise SystemExit("fetch failed")
+    with change() as state:
+        if state.get("fail", {}).get("upload", 0) > 0:
+            state["fail"]["upload"] -= 1
+            failed = True
+        else:
+            store(state, target, Path(source).read_text(), os.stat(source).st_mtime)
+            failed = False
+    if failed:
+        raise SystemExit("upload failed (simulated)")
+
+
+def export_auth_config():
+    account = load()["account"]
+    code = os.environ.get("FILEN_2FA_CODE") or None
+    if load().get("offline"):
+        raise SystemExit("Error trying to login: getaddrinfo EAI_AGAIN gateway.filen.io")
+    if (os.environ["FILEN_EMAIL"], os.environ["FILEN_PASSWORD"]) != (account["email"], account["password"]):
+        raise SystemExit("Invalid credentials!")
+    if account.get("code") and code != account["code"]:
+        print("Please enter your 2FA code or recovery key: ", end="", flush=True)
+        if sys.stdin.readline().strip() != account["code"]:
+            raise SystemExit("Invalid Two Factor Authentication code!")
+    print("You are about to export a Filen CLI auth config,\nwhich is a file containing your unencrypted credentials.\n"
+          'Type "I am aware of the risks" to proceed: ', end="", flush=True)
+    if os.read(0, 1000) != b"I am aware of the risks\n":  # zu früh Gesendetes ginge im Original verloren
+        raise SystemExit("Cancelled.")
+    print("Choose an export location: [1] data directory, [2] here:", end="", flush=True)
+    if os.read(0, 1000) != b"1\n":
+        raise SystemExit('Invalid input, please choose "1" or "2"')
+    target = Path(os.environ["FILEN_CLI_DATA_DIR"]) / AUTH
+    target.write_text(base64.b64encode(json.dumps({"email": account["email"], "apiKey": "neu"}).encode()).decode())
+    print(f"Saved auth config to {target}")
+
+
+def main():
+    args = sys.argv[1:]
+    if "--skip-update" not in args:
+        raise SystemExit("Update from v0.0.36 to v9? [y/N]")
+    args = [a for a in args if a not in ("--skip-update", "--quiet")]
+    if args == ["--help"]:
+        return print("Filen CLI 0.0.0")
+    command, *rest = args
+    if command == "webdav":
+        return webdav(dict(zip(rest[::2], rest[1::2])))
+    if command == "upload":
+        return upload(*rest)
+    if command == "export-auth-config":
+        return export_auth_config()
+    raise SystemExit(f"Unknown command: {command}")
+
+
+main()
