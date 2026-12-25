@@ -1,0 +1,53 @@
+# Filen-CLI — Befunde
+
+## Stand 0.0.36 (2026-12-25)
+
+Quellen: Aufrufe der installierten CLI (nur lesend), Quelltext `FilenCloudDienste/filen-cli` Marke `v0.0.36`, dazu die Pakete
+`@filen/webdav` 0.2.67 und `@filen/sdk` 0.3.7. „Quelltext" heißt: gelesen, am echten Konto noch nicht erprobt.
+
+### Bezug und Anmeldung
+
+| Thema | Befund | Beleg |
+|---|---|---|
+| Bezug | GitHub-Release, Datei `filen-cli-v0.0.36-linux-x64` (117 MB), SHA-256 `be690d94d3310187dc7b4fe46b3e49becfb327c29ac64d49cfe73252c7c3c04a`. Die GitHub-Schnittstelle liefert die Prüfsumme als `digest`. | geprüft |
+| Lizenz | AGPL-3.0 | GitHub |
+| Prozessor | gebaut mit Bun für `linux-x64` ohne „baseline“-Variante, braucht also AVX2 wie die Proton-CLI | Bau-Skript |
+| Eigene Versionsangabe | meldet immer `0.0.0`; die Version steht nur im Dateinamen des Releases | Aufruf |
+| Updates | prüft sonst selbst auf neue Versionen, deshalb immer `--skip-update` | Hilfe |
+| Datenordner | `FILEN_CLI_DATA_DIR`, sonst `~/.filen-cli`, falls vorhanden, sonst `~/.config/filen-cli` | Hilfe |
+| Anmeldung | nur mit E-Mail, Passwort und 2FA-Code, kein Link. Per Umgebung: `FILEN_EMAIL`, `FILEN_PASSWORD`, `FILEN_2FA_CODE` | Hilfe |
+| Speichern ohne Schlüsselbund | `export-auth-config` schreibt `.filen-cli-auth-config`: Schlüssel im Klartext, voller Zugriff auf das Konto | Quelltext |
+| Rückfragen dabei | erst `… to proceed:` (Antwort `I am aware of the risks`), dann `Choose an export location:` (`1` = Datenordner). Die erste lässt sich über eine Pipe beantworten. Nacheinander senden, erst wenn die Frage erschienen ist. | erste erprobt (mit Abbruch), zweite Quelltext |
+| Suchort | `.filen-cli-auth-config` wird **zuerst im Arbeitsordner** gesucht, dann im Datenordner | Quelltext |
+| Keine Anmeldung | die CLI fragt nach und **hängt ohne Ende**, auch wenn stdin geschlossen ist | erprobt |
+
+### Einzelbefehle taugen nur begrenzt
+
+- **`ls --json` ist kein gültiges JSON**, sondern die Anzeigeform von JavaScript. Kennung und Prüfsumme fehlen darin.
+- Jeder Aufruf kostet etwa 0,5 s.
+- `upload DATEI ZIEL` behält das Änderungsdatum und kann leere Dateien (Quelltext).
+
+### WebDAV-Server der CLI
+
+`filen --skip-update webdav --w-user U --w-password P --w-hostname 127.0.0.1 --w-port N`. Bereit nach etwa 0,5 s, ohne Passwort
+Antwort 401, fehlender Ordner 404, `SIGINT` beendet ihn sauber (alles erprobt).
+
+| Thema | Befund | Beleg |
+|---|---|---|
+| Liste | `PROPFIND`, `Depth: 1`, etwa 0,13 s. Fragt den Inhalt jedes Mal neu ab. Name: `displayname` (URL-kodiert) | erprobt, Quelltext |
+| Kennung | `getetag` ist die Kennung der Datei. Jeder Upload vergibt eine neue, Verschieben behält sie | Quelltext |
+| Prüfsumme | kommt nicht vor | erprobt |
+| Zwischenspeicher | `PROPFIND` mit `Depth: 0` antwortet aus dem Speicher des Servers. Direkt nach dem eigenen `PUT` ist das genau die eigene Fassung | Quelltext |
+| Nicht entschlüsselbar | Der Name lautet dann `CANNOT_DECRYPT_NAME_<Kennung>` | Quelltext |
+| Upload | `PUT` legt fehlende Ordner an, setzt als Datum aber die Uhrzeit des Uploads. `PROPPATCH` mit `getlastmodified` setzt das echte und behält die Kennung | Quelltext |
+| **Leere Datei** | `PUT` ohne Inhalt antwortet 201, **lädt aber nichts hoch**: Die Datei lebt nur im Server | Quelltext |
+| Kopieren | `COPY` lädt die Datei herunter und wieder hoch | Quelltext |
+| Verschieben | `MOVE` braucht `Destination` mit demselben Rechnernamen; belegtes Ziel: 403. Manche Fehler beim Umbenennen verschluckt das SDK, das Ergebnis also nachprüfen | Quelltext |
+| Löschen | `DELETE` verschiebt in den Papierkorb | Quelltext |
+| Groß- und Kleinschreibung | Namen gelten ohne Unterschied als gleich (`toLowerCase`), Pfade sucht der Server aber mit Unterschied | Quelltext |
+| Protokoll | schreibt Fehler nach `$HOME/.config/@filen/logs/webdav.log`; die Startmeldung enthält die Mailadresse | Quelltext |
+
+### Am echten Konto zu klären (Task 11)
+
+Uploads über 5 Minuten, Dauer vieler kleiner Dateien, `PROPPATCH`, leere Dateien, schwierige Namen, Verschieben, Papierkorb, Anmeldung mit
+2FA im Container.
