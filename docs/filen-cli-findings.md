@@ -36,22 +36,33 @@ Programm im Hintergrund gestartet hat.
 | Thema | Befund | Beleg |
 |---|---|---|
 | Liste | `PROPFIND`, `Depth: 1`, etwa 0,13 s. Fragt den Inhalt jedes Mal neu ab. Name: `displayname` (URL-kodiert) | erprobt, Quelltext |
-| Kennung | `getetag` ist die Kennung der Datei. Jeder Upload vergibt eine neue, Verschieben behält sie | Quelltext |
+| Kennung | `getetag` ist die Kennung der Datei. Jeder Upload vergibt eine neue, Verschieben behält sie | erprobt |
 | Prüfsumme | kommt nicht vor | erprobt |
-| Zwischenspeicher | `PROPFIND` mit `Depth: 0` antwortet aus dem Speicher des Servers. Direkt nach dem eigenen `PUT` ist das genau die eigene Fassung | Quelltext |
+| Zwischenspeicher | `PROPFIND` mit `Depth: 0` antwortet aus dem Speicher des Servers. Direkt nach dem eigenen `PUT` ist das genau die eigene Fassung | Quelltext, passt zum Test |
 | Nicht entschlüsselbar | Der Name lautet dann `CANNOT_DECRYPT_NAME_<Kennung>` | Quelltext |
-| Upload | `PUT` legt fehlende Ordner an, setzt als Datum aber die Uhrzeit des Uploads. `PROPPATCH` mit `getlastmodified` setzt das echte und behält die Kennung | Quelltext |
-| **Leere Datei** | `PUT` ohne Inhalt antwortet 201, **lädt aber nichts hoch**: Die Datei lebt nur im Server | Quelltext |
+| Upload | `PUT` legt fehlende Ordner an, setzt als Datum aber die Uhrzeit des Uploads. `PROPPATCH` mit `getlastmodified` setzt das echte und behält die Kennung | erprobt |
+| **Leere Datei** | `PUT` ohne Inhalt antwortet 201, **lädt aber nichts hoch**: Die Datei lebt nur im Server. Über `filen upload` kommt sie an, mit Datum | Quelltext, Umweg erprobt |
 | Kopieren | `COPY` lädt die Datei herunter und wieder hoch | Quelltext |
-| Verschieben | `MOVE` braucht `Destination` mit demselben Rechnernamen; belegtes Ziel: 403. Manche Fehler beim Umbenennen verschluckt das SDK, das Ergebnis also nachprüfen | Quelltext |
+| Verschieben | `MOVE` braucht `Destination` mit demselben Rechnernamen; belegtes Ziel: 403. Manche Fehler beim Umbenennen verschluckt das SDK, das Ergebnis also nachprüfen | erprobt, Verschlucken Quelltext |
 | Löschen | `DELETE` verschiebt in den Papierkorb | Quelltext |
-| Groß- und Kleinschreibung | Namen gelten ohne Unterschied als gleich (`toLowerCase`), Pfade sucht der Server aber mit Unterschied | Quelltext |
+| Groß- und Kleinschreibung | Namen gelten ohne Unterschied als gleich (`toLowerCase`), Pfade sucht der Server aber mit Unterschied. `A.TXT` ersetzt `a.txt` und gibt der Datei den neuen Namen | erprobt |
 | Protokoll | schreibt Fehler nach `$HOME/.config/@filen/logs/webdav.log`; die Startmeldung enthält die Mailadresse | Quelltext |
 
-### Am echten Konto zu klären (Task 11)
+### Test am echten Konto (2026-12-25)
 
-Uploads über 5 Minuten, Dauer vieler kleiner Dateien, `PROPPATCH`, leere Dateien, schwierige Namen, Verschieben, Papierkorb, Anmeldung mit
-2FA im Container.
+Nur im eigenen Ordner `/backup-hub-test`, alle 46 Prüfungen bestanden, dazu ein langer Upload:
+
+- **Client:** 13 schwierige Namen (Umlaute auch zerlegt, `# ? % " \ [ * {`, Leerzeichen am Rand, Emoji, 200 Zeichen) kommen unverändert an, Inhalt und
+  Datum ebenso. Leere Dateien überstehen einen Neustart. Belegtes Ziel wird abgelehnt.
+- **Backup:** neu, geändert, gelöscht, zweite Änderung in derselben Sekunde, Versionen laden, wiederherstellen, verlorener Index, Namenszwilling,
+  Aufräumen alter Versionen.
+- **Sync:** erster Abgleich, beide Richtungen, zwei Konflikte, Namenszwilling und umbenannter Ordner. Beide Seiten danach bytegleich.
+- **Papierkorb:** Gelöschtes liegt dort (mit `filen trash list` nachgesehen).
+- **Über 5 Minuten:** 70 MB, absichtlich gebremst auf 352 s, bytegleich zurück. Eine wirklich große Datei wurde nicht geprüft.
+- **Dauer:** 200 kleine Dateien in 20 Ordnern 54 s, 50 davon geändert (mit Umzug der alten Fassung) 49 s, 21 Ordner auflisten 0,9 s samt Start,
+  12 MB hoch 3,5 s und runter 1,1 s.
+
+Offen: die Anmeldung mit E-Mail, Passwort und 2FA samt der bereinigten Anmeldedatei, und der Betrieb im Container.
 
 ## Inhalt der Anmeldedatei
 

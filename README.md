@@ -173,7 +173,7 @@ docker exec -it backup-hub backup-hub password
   Liste. Gelöscht wird erst, wenn du genau diese Liste freigibst.
 - **Eine Seite ganz leer:** Der Lauf bricht immer ab. Willst du einen Ordner wirklich leeren, tu es auf beiden Seiten.
 - **Dauer:** Der Sync geht jedes Mal alle Cloud-Ordner durch, bei Proton etwa 11 Minuten je
-  1.000 Ordner, bei Filen nach ersten Messungen etwa 2 bis 3 Minuten.
+  1.000 Ordner, bei Filen nach ersten Messungen unter einer Minute.
 - **Ausgelassen und im Log genannt** werden Symlinks, Proton Docs und Sheets, nicht lesbare Namen und Namen, die auf einer
   Seite Datei und auf der anderen Ordner sind.
 

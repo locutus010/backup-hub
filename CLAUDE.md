@@ -35,8 +35,8 @@ Backup (`plans/2026-07-12-protonback.md`), Sync (`plans/2026-12-23-sync.md`) und
 (`plans/2026-12-23-web.md`, Design `specs/2026-12-23-web-design.md`) sind gebaut, alles unter `docs/superpowers/`.
 Filen als zweiter Anbieter und CLIs außerhalb des Images: `plans/2026-12-25-filen.md`, Design `specs/2026-12-25-filen-design.md`.
 Die früher geplante Terminal-Oberfläche und der systemd-Timer sind entfallen, die Weboberfläche ersetzt beide.
-Backup, Sync und Weboberfläche sind am echten Proton-Konto getestet. Offen sind der Betrieb im Container auf dem NAS und alles,
-was bei Filen schreibt: Am echten Filen-Konto wurde bisher nur gelesen.
+Backup, Sync und Weboberfläche sind am echten Proton-Konto getestet, Backup und Sync auch am echten Filen-Konto (nur in
+`/backup-hub-test`). Offen sind der Betrieb im Container auf dem NAS und die Anmeldung bei Filen mit E-Mail, Passwort und 2FA.
 
 **Image und Release:** `.github/workflows/image.yml` testet jeden Push auf `main` und startet das Image mit `compose.yaml`
 (`tests/smoke-image.sh`). Nach `ghcr.io/locutus010/backup-hub` kommt es nur mit einem GitHub-Release `vX.Y.Z`, dessen Nummer zu
