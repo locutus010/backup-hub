@@ -1,6 +1,7 @@
 """Filen über den WebDAV-Server der Filen-CLI. Die Befunde dazu stehen in docs/filen-cli-findings.md."""
 from __future__ import annotations
 
+import atexit
 import base64
 import http.client
 import logging
@@ -35,6 +36,21 @@ UNREADABLE = "CANNOT_DECRYPT_NAME_"
 DAV = "{DAV:}"
 
 log = logging.getLogger("backup_hub.filen")
+
+
+_running: set[subprocess.Popen] = set()
+_running_lock = threading.Lock()
+_ending = False
+
+
+@atexit.register
+def _end_servers() -> None:
+    """Beim Programmende bleiben Hintergrund-Threads einfach stehen, ihr Server mit Zugang zur Cloud liefe sonst weiter."""
+    global _ending
+    with _running_lock:
+        _ending = True
+        for server in _running:
+            server.terminate()
 
 
 def data_dir() -> Path | None:
@@ -89,6 +105,8 @@ class FilenClient(Cloud):
             except subprocess.TimeoutExpired:
                 self._server.kill()
                 self._server.wait()
+        with _running_lock:
+            _running.discard(self._server)
         if self._output:
             self._output.close()
         self._server = self._output = None
@@ -105,10 +123,14 @@ class FilenClient(Cloud):
                 self._port = probe.getsockname()[1]
             self._output = tempfile.TemporaryFile()  # enthält die Mailadresse, wird nur ausgewertet
             try:
-                self._server = subprocess.Popen(
-                    [*command, "webdav", "--w-user", "hub", "--w-password", self._password, "--w-hostname", HOST,
-                     "--w-port", str(self._port)],
-                    cwd=cwd, stdin=subprocess.DEVNULL, stdout=self._output, stderr=subprocess.STDOUT)
+                with _running_lock:
+                    if _ending:
+                        raise CloudError("Backup Hub wird beendet.")
+                    self._server = subprocess.Popen(
+                        [*command, "webdav", "--w-user", "hub", "--w-password", self._password, "--w-hostname", HOST,
+                         "--w-port", str(self._port)],
+                        cwd=cwd, stdin=subprocess.DEVNULL, stdout=self._output, stderr=subprocess.STDOUT)
+                    _running.add(self._server)
             except OSError as exc:
                 raise CloudError(f"Filen-CLI nicht ausführbar: {exc.strerror}")
             try:

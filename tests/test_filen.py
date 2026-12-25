@@ -1,6 +1,8 @@
 import logging
 import os
 import signal
+import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -274,6 +276,27 @@ def test_server_ends_quickly_even_if_interrupts_are_ignored(filen_cloud):
         assert time.monotonic() - started < 5
     finally:
         signal.signal(signal.SIGINT, before)
+
+
+def test_no_server_outlives_the_program(filen_cloud):
+    """Die Verbindung wird im Hintergrund geprüft. Endet das Programm mittendrin, räumt dort niemand mehr auf."""
+    script = """
+import threading, time
+from backup_hub.filen import FilenClient
+client, ready = FilenClient(), threading.Event()
+def check():
+    client.nodes("/")
+    print(client._server.pid, flush=True)
+    ready.set()
+    time.sleep(60)
+threading.Thread(target=check, daemon=True).start()
+ready.wait(20)
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30)
+    pid, end = int(done.stdout), time.monotonic() + 5
+    while alive(pid) and time.monotonic() < end:
+        time.sleep(0.02)
+    assert not alive(pid)
 
 
 def test_dead_server_is_started_again(filen_cloud, client):
