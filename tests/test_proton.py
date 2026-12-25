@@ -147,13 +147,6 @@ def test_missing_binary_and_timeout_become_proton_errors(remote, monkeypatch):
         ProtonClient().nodes("/my-files")
 
 
-def test_default_binary_finds_local_bin_without_path(monkeypatch, tmp_path):
-    monkeypatch.delenv("PROTON_DRIVE_CLI")
-    monkeypatch.setenv("PATH", "")
-    monkeypatch.setenv("HOME", str(tmp_path))
-    assert proton.default_binary() == str(tmp_path / ".local/bin/proton-drive")
-
-
 def test_download_many_restores_names_the_cli_changes(remote, tmp_path):
     names = ["a*.txt", "a?.txt", "a_.txt", 'x: "1" <2>|3\\4', "normal ü.txt"]
     for name in names:

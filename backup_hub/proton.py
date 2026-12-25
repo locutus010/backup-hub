@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import json
-import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -11,6 +9,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from backup_hub import clis
 from backup_hub.cloud import CLOUDS, AuthError, Cloud, CloudError, Node, NotFoundError, UnsupportedNameError
 
 QUERY_TIMEOUT = 300
@@ -20,14 +19,6 @@ BUSY_TRIES = 4
 BUSY_SLEEP = 0.5
 RENAMED = re.compile(r'["\\:?<>|*\x00-\x1f]')  # macht die CLI beim Download zu _
 AUTH_HINTS = ("need to login", "not logged in", "unauthorized", "session expired")
-
-
-def default_binary() -> str:
-    env = os.environ.get("PROTON_DRIVE_CLI")
-    if env:
-        return env
-    found = shutil.which("proton-drive")
-    return found or str(Path.home() / ".local" / "bin" / "proton-drive")
 
 
 def literal_path(local: Path) -> str:
@@ -54,15 +45,16 @@ class ProtonClient(Cloud):
 
     def __init__(self, binary: str | None = None, cancel: threading.Event | None = None):
         super().__init__(cancel)
-        self.binary = binary or default_binary()
+        self._binary = binary
         self._known_folders: set[str] = set()
 
     def _exec(self, *args: str, timeout: int) -> subprocess.CompletedProcess[str]:
+        binary = self._binary or clis.binary("proton")
         try:
-            return subprocess.run([self.binary, *args], capture_output=True, text=True,
+            return subprocess.run([binary, *args], capture_output=True, text=True,
                                   stdin=subprocess.DEVNULL, timeout=timeout)
         except OSError as exc:
-            raise CloudError(f"proton-drive nicht ausführbar ({self.binary}): {exc}")
+            raise CloudError(f"proton-drive nicht ausführbar ({binary}): {exc}")
         except subprocess.TimeoutExpired:
             raise CloudError(f"Zeitüberschreitung bei: {' '.join(args[:2])}")
 

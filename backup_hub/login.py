@@ -8,8 +8,9 @@ import time
 from typing import Callable
 from urllib.parse import urlsplit
 
+from backup_hub import clis
 from backup_hub.cloud import CloudError
-from backup_hub.proton import ProtonClient, default_binary
+from backup_hub.proton import ProtonClient
 
 TIMEOUT = 15 * 60
 CHECK_EVERY = 300
@@ -47,8 +48,11 @@ class Login:
             if self._state["state"] == "waiting":
                 return
             try:
-                self._process = subprocess.Popen([default_binary(), "auth", "login"], stdin=subprocess.DEVNULL,
+                self._process = subprocess.Popen([clis.binary("proton"), "auth", "login"], stdin=subprocess.DEVNULL,
                                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            except CloudError as exc:
+                self._state = {"state": "failed", "url": None, "message": str(exc)}
+                return
             except OSError as exc:
                 self._state = {"state": "failed", "url": None, "message": f"Proton-CLI nicht ausführbar: {exc}"}
                 return
