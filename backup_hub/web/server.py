@@ -12,9 +12,9 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from backup_hub.browse import Missing, NoSpace
+from backup_hub.cloud import AuthError, CloudError, NotFoundError
 from backup_hub.config import UnknownJob
 from backup_hub.login import Connection, Login
-from backup_hub.proton import AuthError, NotFoundError, ProtonError
 from backup_hub.service import Busy, Service
 from backup_hub.web import api
 from backup_hub.web.api import ApiError, App, Request
@@ -104,7 +104,7 @@ def create_server(host: str, port: int, service: Service, auth: Auth, login: Log
                 self._error(404, str(exc))
             except NotFoundError:
                 self._error(404, "In der Cloud nicht gefunden.")
-            except ProtonError as exc:
+            except CloudError as exc:
                 self._error(502, f"Proton antwortet nicht wie erwartet: {exc}")
             except NoSpace as exc:
                 self._error(507, str(exc))

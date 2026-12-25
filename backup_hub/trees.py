@@ -6,12 +6,11 @@ import stat
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Generic, TypeVar
 
 from backup_hub.diff import WORK_DIR
-from backup_hub.proton import NotFoundError, ProtonClient
+from backup_hub.cloud import Cloud, Node, NotFoundError
 
 
 @dataclass(frozen=True)
@@ -107,7 +106,7 @@ def scan_local(root: Path) -> Tree[LocalFile]:
     return tree
 
 
-def walk_remote(client: ProtonClient, root: str, workers: int = 4) -> Tree[RemoteFile] | None:
+def walk_remote(client: Cloud, root: str, workers: int = 4) -> Tree[RemoteFile] | None:
     """None, wenn der Ordner selbst fehlt. Jeder andere Fehler beim Auflisten wird geworfen."""
     root = root.rstrip("/")
     tree: Tree[RemoteFile] = Tree()
@@ -122,16 +121,15 @@ def walk_remote(client: ProtonClient, root: str, workers: int = 4) -> Tree[Remot
     return tree
 
 
-def _add_nodes(tree: Tree[RemoteFile], folder: str, nodes: list[dict]) -> list[str]:
+def _add_nodes(tree: Tree[RemoteFile], folder: str, nodes: list[Node]) -> list[str]:
     """Trägt den Inhalt eines Cloud-Ordners ein und liefert dessen Unterordner."""
     subfolders = []
     for node in nodes:
-        name = node.get("name") or {}
-        if not name.get("ok"):
+        value = node.name
+        if value is None:
             tree.no_delete.add(nfc(folder))
             tree.notes.append(f"Name nicht entschlüsselbar in der Cloud: {folder or '/'}")
             continue
-        value = name["value"]
         if value in ("", ".", "..") or "/" in value or "\0" in value:
             tree.no_delete.add(nfc(folder))
             tree.notes.append(f"Cloud-Name auf dem NAS nicht möglich: {_join(folder, value)!r}")
@@ -139,7 +137,7 @@ def _add_nodes(tree: Tree[RemoteFile], folder: str, nodes: list[dict]) -> list[s
         path = _join(folder, value)
         if value == WORK_DIR:
             tree.unclear.add(nfc(path))
-        elif node.get("type") == "folder":
+        elif node.kind == "folder":
             tree.add(nfc(path), path)
             subfolders.append(path)
         elif entry := remote_file(path, node):
@@ -150,14 +148,7 @@ def _add_nodes(tree: Tree[RemoteFile], folder: str, nodes: list[dict]) -> list[s
     return subfolders
 
 
-def remote_file(path: str, node: dict) -> RemoteFile | None:
-    revision = node.get("activeRevision") or {}
-    if node.get("type") != "file" or not revision.get("uid"):
+def remote_file(path: str, node: Node) -> RemoteFile | None:
+    if node.kind != "file":
         return None
-    if str(node.get("mediaType")).startswith("application/vnd.proton."):
-        return None  # Proton Docs und Sheets lassen sich nicht herunterladen
-    sha1 = (revision.get("claimedDigests") or {}).get("sha1") or ""
-    moment = revision.get("claimedModificationTime") or revision.get("creationTime") or node.get("creationTime")
-    return RemoteFile(path, node["uid"], int(revision.get("claimedSize") or 0),
-                      datetime.fromisoformat(moment).timestamp() if moment else 0.0,
-                      sha1, sha1 or f"rev:{revision['uid']}")
+    return RemoteFile(path, node.uid, node.size, node.mtime, node.sha1, node.mark)

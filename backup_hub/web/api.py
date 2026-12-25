@@ -340,8 +340,7 @@ def cloud_folders(r: Request):
     parts = path.split("/")
     if parts[:2] != ["", "my-files"] or {"", ".", ".."} & set(parts[1:]):
         raise ApiError(400, "Dieser Ordner liegt nicht unter /my-files.")
-    names = sorted((n["name"]["value"] for n in ProtonClient().nodes(path)
-                    if n.get("type") == "folder" and n.get("name", {}).get("ok") and "/" not in n["name"]["value"]),
+    names = sorted((n.name for n in ProtonClient().nodes(path) if n.kind == "folder" and n.name and "/" not in n.name),
                    key=str.casefold)
     return {"path": path, "parent": path.rsplit("/", 1)[0] if len(parts) > 2 else None,
             "folders": [{"name": n, "path": f"{path}/{n}"} for n in names]}

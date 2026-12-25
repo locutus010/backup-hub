@@ -5,30 +5,33 @@ import logging
 import os
 import random
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import pytest
 
 from backup_hub import engine, syncer
+from backup_hub.cloud import CLOUDS, Cloud, CloudError, Node, NotFoundError
 from backup_hub.config import Config, SyncPair
 from backup_hub.db import Database
-from backup_hub.proton import NotFoundError, ProtonError
 from backup_hub.syncer import run_sync
 
 ROOT = "/my-files/S"
 NAMES = ["a.txt", "b", "o/a.txt", "o/c.txt", "o/p/d.txt", "q/e.txt"]
 
 
-class Cloud:
-    """Ersetzt ProtonClient im Speicher, schnell genug für hunderte Läufe."""
+class MemoryCloud(Cloud):
+    """Verhält sich wie Proton Drive, nur im Speicher und damit schnell genug für hunderte Läufe."""
+
+    info = CLOUDS["proton"]
 
     def __init__(self, rng):
+        super().__init__()
         self.rng, self.failing = rng, 0.0
         self.folders, self.files, self.trashed = {"/my-files", ROOT}, {}, []
 
     def _maybe_fail(self):
         if self.rng.random() < self.failing:
-            raise ProtonError("zufälliger Fehler")
+            raise CloudError("zufälliger Fehler")
 
     def put(self, path, text, mtime):
         self.ensure_folder(path.rsplit("/", 1)[0])
@@ -43,19 +46,20 @@ class Cloud:
     def check_session(self):
         return True
 
-    def nodes(self, path):
+    def _nodes(self, path):
         if path not in self.folders:
             raise NotFoundError("Node not found")
-        out = [{"uid": p, "type": "folder", "name": {"ok": True, "value": p.rsplit("/", 1)[1]}}
-               for p in self.folders if p.rsplit("/", 1)[0] == path]
+        inside = lambda p: p.rsplit("/", 1)[0] == path
+        out = [Node(p.rsplit("/", 1)[1], "folder", p) for p in self.folders if inside(p)]
         for p, versions in self.files.items():
-            if p.rsplit("/", 1)[0] == path:
+            if inside(p):
                 text, mtime = versions[-1]
-                out.append({"uid": p, "type": "file", "name": {"ok": True, "value": p.rsplit("/", 1)[1]},
-                            "activeRevision": {"uid": f"{p}#{len(versions)}", "claimedSize": len(text),
-                                               "claimedDigests": {"sha1": hashlib.sha1(text.encode()).hexdigest()},
-                                               "claimedModificationTime": datetime.fromtimestamp(mtime, timezone.utc).isoformat()}})
+                sha1 = hashlib.sha1(text.encode()).hexdigest()
+                out.append(Node(p.rsplit("/", 1)[1], "file", p, len(text), mtime, sha1, sha1))
         return out
+
+    def exists(self, path):
+        return path in self.files or path in self.folders
 
     def ensure_folder(self, path):
         parts = path.split("/")
@@ -73,7 +77,16 @@ class Cloud:
 
     def upload(self, path, folder):
         if self.upload_many([path], folder):
-            raise ProtonError("zufälliger Fehler")
+            raise CloudError("zufälliger Fehler")
+
+    def uploaded_mark(self, path, size, sha1):
+        return sha1
+
+    def archive_many(self, items, folder):
+        raise NotImplementedError
+
+    def move(self, path, folder):
+        raise NotImplementedError
 
     def download_many(self, paths, folder):
         self._maybe_fail()
@@ -98,7 +111,7 @@ class Cloud:
 def test_random_history(tmp_path, monkeypatch, seed):
     monkeypatch.setattr(engine, "RETRY_SLEEP", 0.0)
     rng, serial = random.Random(seed), itertools.count()
-    nas, cloud = tmp_path / "nas", Cloud(rng)
+    nas, cloud = tmp_path / "nas", MemoryCloud(rng)
     nas.mkdir()
     (nas / "anker").write_text("anker")
     db = Database(tmp_path / "index.sqlite")

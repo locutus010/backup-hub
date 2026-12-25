@@ -11,9 +11,10 @@ from datetime import datetime, timedelta
 from typing import Callable
 
 from backup_hub import config, schedule
+from backup_hub.cloud import Cancelled
 from backup_hub.config import Config, Job, kind
 from backup_hub.db import AlreadyRunning, Database, PlanState, RunLock, RunRow
-from backup_hub.engine import Cancelled, Progress
+from backup_hub.engine import Progress
 from backup_hub.proton import ProtonClient
 from backup_hub.runner import LOCKS, execute_job
 
@@ -194,7 +195,7 @@ class Service:
 
         with closing(open_db()) as db:
             try:
-                result = execute_job(cfg, job, db, _Client(order.cancel), dry_run=order.check,
+                result = execute_job(cfg, job, db, ProtonClient(cancel=order.cancel), dry_run=order.check,
                                      approved=order.approved, on_start=started, on_progress=progress)
             except Cancelled:
                 return
@@ -315,19 +316,6 @@ class Service:
             "check": self._checks.get(job.id), "problem": problem,
             "blocked_run": last.id if last and deletions(last) else None,
         }
-
-
-class _Client(ProtonClient):
-    """Lässt sich auch während langer Auflistungen anhalten. Alle anderen Schritte laufen zu Ende."""
-
-    def __init__(self, cancel: threading.Event):
-        super().__init__()
-        self._cancel = cancel
-
-    def nodes(self, remote_path: str) -> list[dict]:
-        if self._cancel.is_set():
-            raise Cancelled
-        return super().nodes(remote_path)
 
 
 def run_summary(run: RunRow) -> dict:

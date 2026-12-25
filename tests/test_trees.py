@@ -4,7 +4,8 @@ import unicodedata
 
 import pytest
 
-from backup_hub.proton import ProtonClient, ProtonError
+from backup_hub.cloud import CloudError
+from backup_hub.proton import ProtonClient
 from backup_hub.trees import scan_local, walk_remote
 
 ROOT = "/my-files/S"
@@ -117,5 +118,5 @@ def test_two_names_with_the_same_key_are_unclear(remote):
 def test_walk_error_is_raised(remote):
     remote.put(f"{ROOT}/x/y/b.txt", "welt")
     remote.patch(broken=[f"{ROOT}/x/y"])
-    with pytest.raises(ProtonError):
+    with pytest.raises(CloudError):
         walk_remote(ProtonClient(), ROOT)

@@ -8,22 +8,16 @@ from datetime import datetime, timedelta
 import pytest
 
 from backup_hub import engine
+from backup_hub.cloud import Cancelled, NotFoundError
 from backup_hub.config import Config, Source
 from backup_hub.db import Database
-from backup_hub.engine import Cancelled, run_backup
-from backup_hub.proton import NotFoundError, ProtonError
-from tests.test_sync_random import NAMES, Cloud
+from backup_hub.engine import run_backup
+from tests.test_sync_random import NAMES, MemoryCloud
 
 TARGET = "/my-files/backup/nas/doku"
 
 
-class BackupCloud(Cloud):
-    def exists(self, path):
-        return path in self.files or path in self.folders
-
-    def list(self, path):
-        raise NotFoundError("Node not found")
-
+class BackupCloud(MemoryCloud):
     def upload_many(self, paths, folder):
         """Manchmal kommt die Datei an, aber die Bestätigung nicht."""
         self._maybe_fail()
@@ -38,8 +32,9 @@ class BackupCloud(Cloud):
         self.files[f"{folder}/{path.rsplit('/', 1)[1]}"] = self.files.pop(path)
         self._maybe_fail()
 
-    def copy_many(self, items, folder):
+    def archive_many(self, items, folder):
         self._maybe_fail()
+        self.ensure_folder(folder)
         failed = {}
         for uid, path in items.items():
             target = f"{folder}/{path.rsplit('/', 1)[1]}"

@@ -9,7 +9,8 @@ import pytest
 from backup_hub import engine, syncer
 from backup_hub.config import Config, SyncPair
 from backup_hub.db import Database
-from backup_hub.proton import ProtonClient, ProtonError
+from backup_hub.cloud import CloudError
+from backup_hub.proton import ProtonClient
 from backup_hub.syncer import run_sync
 
 NOW = datetime(2026, 12, 23, 12, 0, 0)
@@ -425,11 +426,11 @@ def test_network_loss_aborts(env, remote, monkeypatch):
     def check_session(self):
         if next(sessions, False):
             return True
-        raise ProtonError("fetch failed")
+        raise CloudError("fetch failed")
 
     def download_many(self, paths, folder):
         calls.append(paths)
-        raise ProtonError("fetch failed")
+        raise CloudError("fetch failed")
 
     monkeypatch.setattr(ProtonClient, "check_session", check_session)
     monkeypatch.setattr(ProtonClient, "download_many", download_many)

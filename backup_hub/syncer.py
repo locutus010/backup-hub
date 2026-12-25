@@ -12,11 +12,11 @@ from pathlib import Path
 from typing import Callable
 
 from backup_hub import engine
+from backup_hub.cloud import Cancelled, Cloud, CloudError, NotFoundError
 from backup_hub.config import Config, SyncPair
 from backup_hub.db import Database, SyncState
 from backup_hub.diff import ARCHIVE_FORMAT, WORK_DIR, FileStat, file_sha1
 from backup_hub.engine import Progress
-from backup_hub.proton import NotFoundError, ProtonClient, ProtonError
 from backup_hub.reconcile import Action, Base, decide
 from backup_hub.trees import LocalFile, RemoteFile, Tree, nfc, scan_local, walk_remote
 
@@ -88,7 +88,7 @@ class _Plan:
         return any(folder in self.remote.no_delete for folder in _parents(key))
 
 
-def run_sync(cfg: Config, db: Database, client: ProtonClient, log: logging.Logger, *,
+def run_sync(cfg: Config, db: Database, client: Cloud, log: logging.Logger, *,
              dry_run: bool = False, force: bool = False,
              on_progress: Callable[[Progress], None] | None = None,
              now: datetime | None = None, approved: set[tuple[str, str]] | None = None) -> SyncResult:
@@ -117,7 +117,7 @@ def run_sync(cfg: Config, db: Database, client: ProtonClient, log: logging.Logge
             run.result.message = f"Probelauf: {len(run.result.planned)} Aktion(en), nichts geändert."
             return run.result
         run.execute(plans)
-    except engine.Cancelled:
+    except Cancelled:
         run.result.status, run.result.message = "stopped", "Angehalten."
         return run.result
     except _Stop as stop:
@@ -133,7 +133,7 @@ def run_sync(cfg: Config, db: Database, client: ProtonClient, log: logging.Logge
     return result
 
 
-def _plan(pair: SyncPair, db: Database, client: ProtonClient, log: logging.Logger) -> _Plan:
+def _plan(pair: SyncPair, db: Database, client: Cloud, log: logging.Logger) -> _Plan:
     """Vergleicht beide Seiten mit dem gemerkten Stand. Ändert nichts."""
     key, root, cloud = pair_key(pair), Path(os.path.normpath(pair.local_path)), pair.remote_path.rstrip("/")
     base, base_folders = db.sync_entries(key), db.sync_folders(key)
@@ -146,7 +146,7 @@ def _plan(pair: SyncPair, db: Database, client: ProtonClient, log: logging.Logge
         raise _Stop(f"NAS-Ordner nicht lesbar: {exc}")
     try:
         remote = walk_remote(client, cloud)
-    except ProtonError as exc:
+    except CloudError as exc:
         raise _Stop(f"Cloud-Ordner {cloud} nicht vollständig aufgelistet: {exc}")
     if base and remote is None:
         raise _Stop(f"Cloud-Ordner fehlt, Abbruch zur Sicherheit: {cloud}")
@@ -167,12 +167,12 @@ def _plan(pair: SyncPair, db: Database, client: ProtonClient, log: logging.Logge
                 _compare(plan, name, client)
             except OSError as exc:
                 plan.unreadable[name] = str(exc)
-            except ProtonError as exc:
+            except CloudError as exc:
                 raise _Stop(f"Vergleich mit der Cloud gescheitert: {exc}")
     return plan
 
 
-def _compare(plan: _Plan, name: str, client: ProtonClient) -> None:
+def _compare(plan: _Plan, name: str, client: Cloud) -> None:
     here, there, state = plan.local.files.get(name), plan.remote.files.get(name), plan.base.get(name)
     sha1 = None
     if here:
@@ -196,7 +196,7 @@ def _compare(plan: _Plan, name: str, client: ProtonClient) -> None:
         plan.touched.append(name)
 
 
-def _downloaded_sha1(client: ProtonClient, cloud_path: str) -> str:
+def _downloaded_sha1(client: Cloud, cloud_path: str) -> str:
     with tempfile.TemporaryDirectory(prefix="backup-hub-") as folder:
         client.download_many([cloud_path], Path(folder))
         return file_sha1(next(Path(folder).iterdir()))
@@ -213,7 +213,7 @@ def _announce(plan: _Plan, log: logging.Logger) -> None:
 
 
 class _Run:
-    def __init__(self, cfg: Config, db: Database, client: ProtonClient, log: logging.Logger,
+    def __init__(self, cfg: Config, db: Database, client: Cloud, log: logging.Logger,
                  on_progress: Callable[[Progress], None] | None, now: datetime):
         self.cfg, self.db, self.client, self.log, self.now = cfg, db, client, log, now
         self.on_progress = on_progress
@@ -272,7 +272,7 @@ class _Run:
     def _guard(self, plan: _Plan, name: str, step: Callable[[], None]) -> None:
         try:
             step()
-        except (OSError, ProtonError) as exc:
+        except (OSError, CloudError) as exc:
             self.fail(plan, name, exc)
 
     def _remember(self, plan: _Plan, name: str, stat: LocalFile | FileStat, sha1: str, mark: str) -> None:
@@ -291,7 +291,7 @@ class _Run:
             here = plan.local.files[name]
             up = engine._Upload(plan.pair, "uploaded", here.path, FileStat(here.size, here.mtime_ns))
             there = plan.remote.files.get(name)
-            problem = engine._name_problem(up)
+            problem = engine._name_problem(self.client, up)
             if problem:
                 self.done += 1
                 self.fail(plan, name, problem)
@@ -322,7 +322,7 @@ class _Run:
                     try:
                         engine._upload(self.client, up.local, folder, self.log)
                         uploaded(up)
-                    except ProtonError as exc:
+                    except CloudError as exc:
                         self.fail(plan, names[up.relpath][0], exc)
             self.done += len(group)
         for name in special:
@@ -381,7 +381,7 @@ class _Run:
                 try:
                     self.client.download_many([self._cloud_place(plan, n) for n in group], Path(tmp))
                     rest = []
-                except ProtonError as exc:
+                except CloudError as exc:
                     self.log.warning("Gruppe fehlgeschlagen, versuche es einzeln: %s", exc)
                 else:
                     for name in group:
@@ -408,7 +408,7 @@ class _Run:
         source, target = tmp / Path(there.path).name, plan.root / relpath
         sha1 = file_sha1(source)
         if there.sha1 and sha1 != there.sha1:
-            raise ProtonError("Prüfsumme des Downloads stimmt nicht")
+            raise CloudError("Prüfsumme des Downloads stimmt nicht")
         os.utime(source, (there.mtime, there.mtime))
         self._still_mounted(plan)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -499,7 +499,7 @@ class _Run:
         names = {uid: n for uid, n in names.items() if not os.path.lexists(plan.root / plan.local.place(n))}
         try:
             failed = self.client.trash_many({uid: self._cloud_place(plan, n) for uid, n in names.items()})
-        except ProtonError as exc:
+        except CloudError as exc:
             failed = {uid: str(exc) for uid in names}
         for uid, name in names.items():
             if uid not in failed:

@@ -1,0 +1,127 @@
+"""Was alle Cloud-Anbieter gemeinsam können. Der Kern kennt nur dieses Modul, nie einen bestimmten Anbieter."""
+from __future__ import annotations
+
+import threading
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class CloudError(Exception):
+    pass
+
+
+class AuthError(CloudError):
+    pass
+
+
+class NotFoundError(CloudError):
+    pass
+
+
+class UnsupportedNameError(CloudError):
+    pass
+
+
+class CliMissing(CloudError):
+    """Die CLI des Anbieters ist noch nicht geladen."""
+
+
+class Cancelled(Exception):
+    """Hält einen Lauf vor dem nächsten Schritt an."""
+
+
+@dataclass(frozen=True)
+class CloudInfo:
+    id: str
+    label: str
+    root: str  # darunter liegen alle Pfade
+    backups: str  # Vorgabe für die Ordner der Backups
+    archive: str
+    folds_case: bool  # gelten „Foto.jpg“ und „foto.jpg“ als derselbe Name?
+
+
+CLOUDS = {info.id: info for info in (
+    CloudInfo("proton", "Proton Drive", "/my-files", "/my-files/backup/nas", "/my-files/backup/archive", False),
+    CloudInfo("filen", "Filen", "", "/backup/nas", "/backup/archive", True),
+)}
+
+
+@dataclass(frozen=True)
+class Node:
+    """Ein Eintrag in einem Cloud-Ordner."""
+
+    name: str | None  # None = in der Cloud nicht entschlüsselbar
+    kind: str  # "folder", "file" oder "other" (etwa Proton Docs, nicht ladbar)
+    uid: str = ""
+    size: int = 0
+    mtime: float = 0.0
+    sha1: str = ""  # "" wenn die Cloud keine Prüfsumme kennt
+    mark: str = ""  # ändert sich mit dem Inhalt
+
+
+class Cloud(ABC):
+    info: CloudInfo
+
+    def __init__(self, cancel: threading.Event | None = None):
+        self._cancel = cancel
+
+    def __enter__(self) -> Cloud:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Gibt frei, was der Client offen hält."""
+
+    def nodes(self, path: str) -> list[Node]:
+        """Vollständiger Inhalt eines Ordners. Lässt sich auch während langer Auflistungen anhalten."""
+        if self._cancel and self._cancel.is_set():
+            raise Cancelled
+        return self._nodes(path)
+
+    @abstractmethod
+    def _nodes(self, path: str) -> list[Node]: ...
+
+    @abstractmethod
+    def check_session(self) -> bool: ...
+
+    @abstractmethod
+    def exists(self, path: str) -> bool: ...
+
+    @abstractmethod
+    def ensure_folder(self, path: str) -> None: ...
+
+    @abstractmethod
+    def upload(self, local: Path, folder: str) -> None: ...
+
+    @abstractmethod
+    def upload_many(self, paths: list[Path], folder: str) -> dict[str, str]:
+        """Lädt Dateien eines Ordners hoch und liefert {Dateiname: Grund} der gescheiterten."""
+
+    @abstractmethod
+    def uploaded_mark(self, path: str, size: int, sha1: str) -> str:
+        """Node.mark der Datei, die dieser Client gerade hochgeladen hat."""
+
+    @abstractmethod
+    def download_many(self, paths: list[str], folder: Path) -> None:
+        """Lädt Dateien unter ihrem Cloud-Namen in einen leeren Ordner. Der Aufrufer prüft den Inhalt."""
+
+    @abstractmethod
+    def archive_many(self, items: dict[str, str], folder: str) -> dict[str, str]:
+        """Bringt {Kennung: Pfad} vor dem Überschreiben in Sicherheit; liefert {Kennung: Grund} der gescheiterten."""
+
+    @abstractmethod
+    def move(self, path: str, folder: str) -> None: ...
+
+    @abstractmethod
+    def trash(self, path: str) -> None: ...
+
+    @abstractmethod
+    def trash_many(self, items: dict[str, str]) -> dict[str, str]:
+        """{Kennung: Pfad} in den Papierkorb; liefert {Kennung: Grund} der gescheiterten."""
+
+    def name_problem(self, local: Path) -> str | None:
+        """Warum sich eine Datei unter diesem Namen nicht hochladen lässt."""
+        return None

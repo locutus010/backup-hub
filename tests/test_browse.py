@@ -10,7 +10,8 @@ from backup_hub import browse, config
 from backup_hub.config import Config, Source, SyncPair
 from backup_hub.db import Database
 from backup_hub.engine import run_backup
-from backup_hub.proton import NotFoundError, ProtonClient, ProtonError
+from backup_hub.cloud import CloudError, NotFoundError
+from backup_hub.proton import ProtonClient
 
 ROOT, ARCHIVE = "/my-files/backup/nas", "/my-files/backup/archive"
 
@@ -134,7 +135,7 @@ def test_fetch_old_version(three, tmp_path):
 
 def test_fetch_checks_content(three, tmp_path, remote, monkeypatch):
     monkeypatch.setattr(browse, "file_sha1", lambda path: "falsch")
-    with pytest.raises(ProtonError, match="Prüfsumme"):
+    with pytest.raises(CloudError, match="Prüfsumme"):
         three.fetch("a.txt", None, tmp_path)
 
 

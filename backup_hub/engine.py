@@ -8,11 +8,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
+from backup_hub.cloud import (AuthError, Cancelled, Cloud, CloudError, Node, NotFoundError,
+                              UnsupportedNameError)
 from backup_hub.config import Config, Source
 from backup_hub.db import Database
 from backup_hub.diff import ARCHIVE_FORMAT, FileStat, archive_dir, compute_diff, file_sha1, scan_source
-from backup_hub.proton import (AuthError, NotFoundError, ProtonClient, ProtonError, UnsupportedNameError,
-                               literal_path)
 
 RETRIES = 3
 RETRY_SLEEP = 2.0
@@ -38,10 +38,6 @@ class RunResult:
     planned: list[tuple[str, str]] = field(default_factory=list)  # nur beim Probelauf: (Aktion, Pfad)
 
 
-class Cancelled(Exception):
-    """Wirft on_progress, um den Lauf vor dem nächsten Schritt anzuhalten."""
-
-
 def is_mounted(path: str) -> bool:
     root = os.environ.get("BACKUP_HUB_NAS_ROOT")
     if not root:
@@ -64,15 +60,15 @@ def _check_sources(cfg: Config) -> str | None:
     return None
 
 
-def _preflight(cfg: Config, client: ProtonClient) -> str | None:
+def _preflight(cfg: Config, client: Cloud) -> str | None:
     problem = _check_sources(cfg)
     if problem:
         return problem
     try:
         if not client.check_session():
-            return "Proton-Anmeldung abgelaufen — bitte neu anmelden."
-    except ProtonError as exc:
-        return f"Proton nicht erreichbar: {exc}"
+            return f"Anmeldung bei {client.info.label} abgelaufen — bitte neu anmelden."
+    except CloudError as exc:
+        return f"{client.info.label} nicht erreichbar: {exc}"
     return None
 
 
@@ -102,15 +98,12 @@ class _Upload:
         return Path(self.src.local_path) / self.relpath
 
 
-def _name_problem(up: _Upload) -> str | None:
+def _name_problem(client: Cloud, up: _Upload) -> str | None:
     try:
         up.relpath.encode()
-        literal_path(up.local)
     except UnicodeEncodeError:
         return "Dateiname ist kein gültiges UTF-8"
-    except UnsupportedNameError as exc:
-        return str(exc)
-    return None
+    return client.name_problem(up.local)
 
 
 def _groups(uploads: list[_Upload]) -> list[list[_Upload]]:
@@ -131,7 +124,7 @@ def _groups(uploads: list[_Upload]) -> list[list[_Upload]]:
     return result
 
 
-def run_backup(cfg: Config, db: Database, client: ProtonClient, log: logging.Logger,
+def run_backup(cfg: Config, db: Database, client: Cloud, log: logging.Logger,
                on_progress: Callable[[Progress], None] | None = None,
                now: datetime | None = None, *, dry_run: bool = False) -> RunResult:
     problem = _preflight(cfg, client)
@@ -178,13 +171,13 @@ class _Stop(Exception):
 
 
 class _Run:
-    def __init__(self, cfg: Config, db: Database, client: ProtonClient, log: logging.Logger,
+    def __init__(self, cfg: Config, db: Database, client: Cloud, log: logging.Logger,
                  on_progress: Callable[[Progress], None] | None, now: datetime):
         self.cfg, self.db, self.client, self.log, self.now = cfg, db, client, log, now
         self.on_progress = on_progress
         self.result = RunResult()
         self.total = self.done = 0
-        self.present: dict[str, dict[str, dict]] = {}  # Cloud-Ordner -> Name -> Datei
+        self.present: dict[str, dict[str, Node]] = {}  # Cloud-Ordner -> Name -> Datei
         self.roots: dict[str, bool] = {}  # gibt es den Cloud-Ordner des Jobs schon?
 
     def execute(self, deletions: list[_Gone], uploads: list[_Upload]) -> RunResult:
@@ -239,13 +232,12 @@ class _Run:
                             replaced_at=self.now.astimezone(timezone.utc).isoformat(timespec="seconds"),
                             archive_path=self._archive_path(src, relpath))
 
-    def _already_kept(self, up: _Upload, revision: dict) -> bool:
+    def _already_kept(self, up: _Upload, node: Node) -> bool:
         """Liegt genau diese Fassung nach einem gescheiterten Upload schon im Archiv?"""
-        sha1 = (revision.get("claimedDigests") or {}).get("sha1")
         newest = next(iter(self.db.versions(up.src.id, up.relpath)), None)
         uploaded_at = self.db.uploaded_at(index_key(self.cfg, up.src), up.relpath)
         # Eine ältere Kopie gleichen Inhalts zählt nicht, sie würde zu früh aufgeräumt.
-        return bool(sha1 and newest and uploaded_at and newest.sha1 == sha1 and newest.replaced_at >= uploaded_at)
+        return bool(node.sha1 and newest and uploaded_at and newest.sha1 == node.sha1 and newest.replaced_at >= uploaded_at)
 
     # --- Gelöschtes
 
@@ -254,7 +246,7 @@ class _Run:
         key = index_key(self.cfg, gone.src)
         try:
             moved = _archive(self.client, target, archived.rsplit("/", 1)[0], self.log)
-        except ProtonError as exc:
+        except CloudError as exc:
             return self.fail(target, exc)
         if moved:
             self._add_version(gone.src, gone.relpath, "deleted", gone.size)
@@ -267,7 +259,7 @@ class _Run:
     def _uploadable(self, uploads: list[_Upload]) -> list[_Upload]:
         possible = []
         for up in uploads:
-            reason = _name_problem(up)
+            reason = _name_problem(self.client, up)
             if reason:
                 self.log.error("Übersprungen: %s (%s)", _printable(up.relpath), _printable(reason))
                 self.result.failed += 1
@@ -290,20 +282,20 @@ class _Run:
             try:
                 _upload(self.client, up.local, remote_dir, self.log)
                 self._uploaded(up)
-            except ProtonError as exc:
+            except CloudError as exc:
                 self.fail(self._target(up.src, up.relpath), exc)
 
-    def _in_cloud(self, src: Source, remote_dir: str) -> dict[str, dict]:
+    def _in_cloud(self, src: Source, remote_dir: str) -> dict[str, Node]:
         """Vorhandene Dateien des Ordners. Beim Erstupload gibt es nichts aufzulisten."""
         root = index_key(self.cfg, src)
         if root not in self.roots:
             self.roots[root] = self.client.exists(root)
         if self.roots[root] and remote_dir not in self.present:
-            found: dict[str, dict] = {}
+            found: dict[str, Node] = {}
 
             def step() -> None:
-                found.update({n["name"]["value"]: n for n in self.client.nodes(remote_dir)
-                              if n.get("type") == "file" and n.get("name", {}).get("ok")})
+                found.update({n.name: n for n in self.client.nodes(remote_dir)
+                              if n.kind != "folder" and n.name is not None})
 
             try:
                 _retry(step, self.log, remote_dir)
@@ -316,7 +308,7 @@ class _Run:
         """Kopiert alte Fassungen ins Archiv. Liefert, was danach hochgeladen werden darf."""
         try:
             present = self._in_cloud(group[0].src, remote_dir)
-        except ProtonError as exc:
+        except CloudError as exc:
             for up in group:
                 self.fail(self._target(up.src, up.relpath), exc)
             return []
@@ -327,11 +319,11 @@ class _Run:
                 if node and _same_content(up, node):
                     self.db.upsert_file(index_key(self.cfg, up.src), up.relpath, up.stat)
                     self.log.info("Unverändert in der Cloud: %s", self._target(up.src, up.relpath))
-                elif node and self._already_kept(up, node.get("activeRevision") or {}):
+                elif node and self._already_kept(up, node):
                     up.kind = "changed"
                     ready.append(up)
                 elif node:
-                    replaced[node["uid"]] = up
+                    replaced[node.uid] = up
                 else:
                     ready.append(up)
             except OSError as exc:
@@ -342,20 +334,18 @@ class _Run:
         archive = self._archive_path(group[0].src, group[0].relpath).rsplit("/", 1)[0]
         paths = {uid: f"{remote_dir}/{up.local.name}" for uid, up in replaced.items()}
         try:
-            self.client.ensure_folder(archive)
-            failed = self.client.copy_many(paths, archive)
-        except ProtonError as exc:
+            failed = self.client.archive_many(paths, archive)
+        except CloudError as exc:
             failed = {uid: str(exc) for uid in replaced}
         for uid, up in replaced.items():
             if uid in failed:
                 # Ohne Kopie ginge die alte Fassung verloren.
                 self.fail(paths[uid], f"alte Fassung nicht gesichert: {failed[uid]}")
                 continue
-            revision = present[up.local.name].get("activeRevision") or {}
+            node = present[up.local.name]
+            modified = datetime.fromtimestamp(node.mtime, timezone.utc).isoformat() if node.mtime else ""
             # Schon jetzt eintragen: Kommt der Upload an, aber keine Bestätigung, fehlte sie sonst in der Liste.
-            self._add_version(up.src, up.relpath, "changed", int(revision.get("claimedSize") or 0),
-                              (revision.get("claimedDigests") or {}).get("sha1") or "",
-                              revision.get("claimedModificationTime") or "")
+            self._add_version(up.src, up.relpath, "changed", node.size, node.sha1, modified)
             up.kind = "changed"
             ready.append(up)
         return ready
@@ -367,28 +357,28 @@ class _Run:
             return
         cutoff = self.now - timedelta(days=src.keep_days)
         try:
-            for entry in self.client.list(f"{self.cfg.archive_root.rstrip('/')}/{src.remote_path.strip('/')}"):
+            folder = f"{self.cfg.archive_root.rstrip('/')}/{src.remote_path.strip('/')}"
+            for node in self.client.nodes(folder):
                 try:
-                    moment = datetime.strptime(entry.name, ARCHIVE_FORMAT)
+                    moment = datetime.strptime(node.name or "", ARCHIVE_FORMAT)
                 except ValueError:
                     continue
-                if entry.is_dir and moment < cutoff:
-                    self.client.trash(entry.path)
-                    self.db.drop_versions(src.id, entry.path)
-                    self.log.info("Alte Versionen in den Papierkorb verschoben: %s", entry.path)
+                if node.kind == "folder" and moment < cutoff:
+                    path = f"{folder}/{node.name}"
+                    self.client.trash(path)
+                    self.db.drop_versions(src.id, path)
+                    self.log.info("Alte Versionen in den Papierkorb verschoben: %s", path)
         except NotFoundError:
             pass
-        except ProtonError as exc:
+        except CloudError as exc:
             self.log.warning("Archiv-Aufräumen übersprungen: %s", exc)
 
 
-def _same_content(up: _Upload, node: dict) -> bool:
-    revision = node.get("activeRevision") or {}
-    sha1 = (revision.get("claimedDigests") or {}).get("sha1")
-    return bool(sha1) and revision.get("claimedSize") == up.stat.size and file_sha1(up.local) == sha1
+def _same_content(up: _Upload, node: Node) -> bool:
+    return bool(node.sha1) and node.size == up.stat.size and file_sha1(up.local) == node.sha1
 
 
-def _upload_group(client: ProtonClient, group: list[_Upload], remote_dir: str,
+def _upload_group(client: Cloud, group: list[_Upload], remote_dir: str,
                   uploaded: Callable[[_Upload], None], log: logging.Logger) -> list[_Upload]:
     """Lädt die Gruppe in einem Aufruf hoch und liefert, was noch einzeln versucht werden muss."""
     if len(group) == 1:
@@ -396,7 +386,7 @@ def _upload_group(client: ProtonClient, group: list[_Upload], remote_dir: str,
     try:
         client.ensure_folder(remote_dir)
         failures = client.upload_many([up.local for up in group], remote_dir)
-    except ProtonError as exc:
+    except CloudError as exc:
         log.warning("Gruppe in %s fehlgeschlagen, versuche es einzeln: %s", remote_dir, exc)
         return group
     for up in group:
@@ -411,14 +401,14 @@ def _retry(fn: Callable[[], None], log: logging.Logger, what: str) -> None:
             return fn()
         except (AuthError, NotFoundError, UnsupportedNameError):
             raise
-        except ProtonError as exc:
+        except CloudError as exc:
             log.warning("Versuch %d/%d für %s fehlgeschlagen: %s", attempt, RETRIES, what, exc)
             if attempt == RETRIES:
                 raise
             time.sleep(RETRY_SLEEP * attempt)
 
 
-def _upload(client: ProtonClient, local: Path, remote_dir: str, log: logging.Logger) -> None:
+def _upload(client: Cloud, local: Path, remote_dir: str, log: logging.Logger) -> None:
     def step() -> None:
         client.ensure_folder(remote_dir)
         client.upload(local, remote_dir)
@@ -426,7 +416,7 @@ def _upload(client: ProtonClient, local: Path, remote_dir: str, log: logging.Log
     _retry(step, log, str(local))
 
 
-def _archive(client: ProtonClient, remote_file: str, target_dir: str, log: logging.Logger) -> bool:
+def _archive(client: Cloud, remote_file: str, target_dir: str, log: logging.Logger) -> bool:
     """Verschiebt eine Datei ins Archiv. False, wenn es sie in der Cloud nicht mehr gibt."""
     if not client.exists(remote_file):
         log.warning("In der Cloud schon nicht mehr vorhanden: %s", remote_file)
@@ -438,7 +428,7 @@ def _archive(client: ProtonClient, remote_file: str, target_dir: str, log: loggi
 
     try:
         _retry(step, log, remote_file)
-    except ProtonError:
+    except CloudError:
         if client.exists(remote_file) or not client.exists(f"{target_dir}/{remote_file.rsplit('/', 1)[1]}"):
             raise  # sonst hat das Verschieben geklappt, nur die Bestätigung fehlte
     return True

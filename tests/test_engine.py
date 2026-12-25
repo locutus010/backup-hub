@@ -2,6 +2,7 @@ import logging
 import os
 import shutil
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,7 +11,8 @@ from backup_hub.browse import history
 from backup_hub.config import Config, Source
 from backup_hub.db import Database
 from backup_hub.engine import Cancelled, run_backup
-from backup_hub.proton import ProtonClient, ProtonError
+from backup_hub.cloud import CloudError
+from backup_hub.proton import ProtonClient
 
 LOG = logging.getLogger("test")
 NOW = datetime(2026, 12, 23, 3, 0, 0)
@@ -88,13 +90,13 @@ def test_changed_file_keeps_old_version_in_archive(env):
 
 @pytest.fixture
 def copies(monkeypatch):
-    seen, original = [], ProtonClient.copy_many
+    seen, original = [], ProtonClient.archive_many
 
-    def copy_many(self, items, target):
+    def archive_many(self, items, target):
         seen.append((sorted(p.rsplit("/", 1)[1] for p in items.values()), target))
         return original(self, items, target)
 
-    monkeypatch.setattr(ProtonClient, "copy_many", copy_many)
+    monkeypatch.setattr(ProtonClient, "archive_many", archive_many)
     return seen
 
 
@@ -281,7 +283,7 @@ def test_expired_session_and_network_error_abort(env, monkeypatch):
     assert "Anmeldung" in env.run().message
 
     def offline(self):
-        raise ProtonError("fetch failed")
+        raise CloudError("fetch failed")
 
     monkeypatch.setattr(ProtonClient, "check_session", offline)
     result = env.run()
@@ -304,11 +306,11 @@ def test_network_loss_during_run_aborts_instead_of_trying_every_file(env, monkey
     def check_session(self):
         if next(sessions, False):
             return True
-        raise ProtonError("fetch failed")
+        raise CloudError("fetch failed")
 
     def upload(self, local, remote_dir):
         uploads.append(local.name)
-        raise ProtonError("fetch failed")
+        raise CloudError("fetch failed")
 
     monkeypatch.setattr(ProtonClient, "check_session", check_session)
     monkeypatch.setattr(ProtonClient, "upload", upload)
@@ -320,7 +322,7 @@ def test_network_loss_during_run_aborts_instead_of_trying_every_file(env, monkey
 def test_source_loss_during_run_aborts(env, monkeypatch):
     def upload(self, local, remote_dir):
         shutil.rmtree(env.src, ignore_errors=True)
-        raise ProtonError("file not readable")
+        raise CloudError("file not readable")
 
     monkeypatch.setattr(ProtonClient, "upload", upload)
     result = env.run()
@@ -330,7 +332,7 @@ def test_source_loss_during_run_aborts(env, monkeypatch):
 
 def test_unsupported_name_fails_without_retries(env, monkeypatch):
     (env.src / "{x,y}.txt").write_text("x")
-    monkeypatch.setattr(engine.time, "sleep", lambda s: pytest.fail("unnötige Wiederholung"))
+    monkeypatch.setattr(engine, "time", SimpleNamespace(sleep=lambda s: pytest.fail("unnötige Wiederholung")))
     result = env.run()
     assert (result.status, result.new, result.failed) == ("ok_with_errors", 2, 1)
 

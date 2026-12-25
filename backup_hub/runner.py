@@ -9,10 +9,10 @@ from pathlib import Path
 from typing import Callable
 
 from backup_hub import config
+from backup_hub.cloud import Cloud
 from backup_hub.config import Config, Job, kind
 from backup_hub.db import Database, RunLock
 from backup_hub.engine import Progress, RunResult, run_backup
-from backup_hub.proton import ProtonClient
 from backup_hub.syncer import SyncResult, run_sync
 
 LOG_DAYS = 30
@@ -20,7 +20,7 @@ LOCKS = {"backup": "run.lock", "sync": "sync.lock"}
 Result = RunResult | SyncResult
 
 
-def execute_job(cfg: Config, job: Job, db: Database, client: ProtonClient, *, console: bool = False,
+def execute_job(cfg: Config, job: Job, db: Database, client: Cloud, *, console: bool = False,
                 dry_run: bool = False, force: bool = False, approved: set[tuple[str, str]] | None = None,
                 on_start: Callable[[int], None] | None = None,
                 on_progress: Callable[[Progress], None] | None = None) -> Result:

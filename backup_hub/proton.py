@@ -6,9 +6,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
-from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+
+from backup_hub.cloud import CLOUDS, AuthError, Cloud, CloudError, Node, NotFoundError, UnsupportedNameError
 
 QUERY_TIMEOUT = 300
 TRANSFER_TIMEOUT = 24 * 3600
@@ -17,30 +20,6 @@ BUSY_TRIES = 4
 BUSY_SLEEP = 0.5
 RENAMED = re.compile(r'["\\:?<>|*\x00-\x1f]')  # macht die CLI beim Download zu _
 AUTH_HINTS = ("need to login", "not logged in", "unauthorized", "session expired")
-
-
-class ProtonError(Exception):
-    pass
-
-
-class AuthError(ProtonError):
-    pass
-
-
-class NotFoundError(ProtonError):
-    pass
-
-
-class UnsupportedNameError(ProtonError):
-    pass
-
-
-@dataclass
-class RemoteEntry:
-    name: str
-    path: str
-    is_dir: bool
-    size: int = 0
 
 
 def default_binary() -> str:
@@ -61,17 +40,20 @@ def literal_path(local: Path) -> str:
     return re.sub(r"[\[*?{]", r"[\g<0>]", text)
 
 
-def _error(text: str) -> ProtonError:
+def _error(text: str) -> CloudError:
     low = text.lower()
     if any(h in low for h in AUTH_HINTS):
         return AuthError(text)
     if "node not found" in low:
         return NotFoundError(text)
-    return ProtonError(text)
+    return CloudError(text)
 
 
-class ProtonClient:
-    def __init__(self, binary: str | None = None):
+class ProtonClient(Cloud):
+    info = CLOUDS["proton"]
+
+    def __init__(self, binary: str | None = None, cancel: threading.Event | None = None):
+        super().__init__(cancel)
         self.binary = binary or default_binary()
         self._known_folders: set[str] = set()
 
@@ -80,9 +62,9 @@ class ProtonClient:
             return subprocess.run([self.binary, *args], capture_output=True, text=True,
                                   stdin=subprocess.DEVNULL, timeout=timeout)
         except OSError as exc:
-            raise ProtonError(f"proton-drive nicht ausführbar ({self.binary}): {exc}")
+            raise CloudError(f"proton-drive nicht ausführbar ({self.binary}): {exc}")
         except subprocess.TimeoutExpired:
-            raise ProtonError(f"Zeitüberschreitung bei: {' '.join(args[:2])}")
+            raise CloudError(f"Zeitüberschreitung bei: {' '.join(args[:2])}")
 
     def _run(self, *args: str, timeout: int = QUERY_TIMEOUT) -> str:
         proc = self._exec(*args, timeout=timeout)
@@ -101,16 +83,16 @@ class ProtonClient:
         try:
             return json.loads(out)
         except json.JSONDecodeError:
-            raise ProtonError(f"Unerwartete Ausgabe von proton-drive: {out[:200]}")
+            raise CloudError(f"Unerwartete Ausgabe von proton-drive: {out[:200]}")
 
     def _change(self, *args: str) -> None:
         """move und trash enden auch bei Fehlern mit Exit 0, nur das JSON sagt die Wahrheit."""
         report = self._json("filesystem", args[0], "-j", *args[1:])
         if not isinstance(report, list) or not report:
-            raise ProtonError(f"Unerwartete Antwort auf {args[0]}: {report}")
+            raise CloudError(f"Unerwartete Antwort auf {args[0]}: {report}")
         for item in report:
             if item.get("ok") is not True:
-                raise ProtonError(f"{args[0]} fehlgeschlagen: {item.get('error', item)}")
+                raise CloudError(f"{args[0]} fehlgeschlagen: {item.get('error', item)}")
 
     def check_session(self) -> bool:
         try:
@@ -119,25 +101,11 @@ class ProtonClient:
             return False
         return True
 
-    def nodes(self, remote_path: str) -> list[dict]:
-        """Inhalt eines Ordners im Originalformat der CLI."""
+    def _nodes(self, remote_path: str) -> list[Node]:
         nodes = self._json("filesystem", "list", "-j", remote_path)
         if not isinstance(nodes, list):
-            raise ProtonError(f"Unerwartete Antwort auf list: {str(nodes)[:200]}")
-        return nodes
-
-    def list(self, remote_path: str) -> list[RemoteEntry]:
-        base = remote_path.rstrip("/")
-        result = []
-        for node in self.nodes(remote_path):
-            name = node.get("name", {})
-            if not name.get("ok"):
-                continue
-            value = name["value"]
-            size = (node.get("activeRevision") or {}).get("claimedSize") or 0
-            result.append(RemoteEntry(value, f"{base}/" + value.replace("/", "\\/"),
-                                      node.get("type") == "folder", int(size)))
-        return result
+            raise CloudError(f"Unerwartete Antwort auf list: {str(nodes)[:200]}")
+        return [_node(node) for node in nodes]
 
     def exists(self, remote_path: str) -> bool:
         try:
@@ -157,7 +125,7 @@ class ProtonClient:
                     self._run("filesystem", "create-folder", "/" + "/".join(parts[:i - 1]), parts[i - 1])
                 except AuthError:
                     raise
-                except ProtonError:
+                except CloudError:
                     if not self.exists(path):
                         raise  # sonst war ein gleichzeitiger Lauf schneller
             self._known_folders.add(path)
@@ -170,7 +138,7 @@ class ProtonClient:
     def upload_many(self, paths: list[Path], remote_dir: str) -> dict[str, str]:
         """Lädt Dateien eines Ordners gemeinsam hoch und liefert {Dateiname: Grund} der gescheiterten.
 
-        Geht die Rechnung im Bericht der CLI nicht auf, gilt nichts als gesichert (ProtonError).
+        Geht die Rechnung im Bericht der CLI nicht auf, gilt nichts als gesichert (CloudError).
         """
         proc = self._exec("filesystem", "upload", "-j", "-f", "create-new-revision", "-d", "merge",
                           *map(literal_path, paths), remote_dir, timeout=TRANSFER_TIMEOUT)
@@ -186,12 +154,7 @@ class ProtonClient:
             raise _error(f"Upload-Bericht unvollständig: {text}")
         return failed
 
-    def download(self, remote_path: str, local_dir: Path) -> None:
-        self._run("filesystem", "download", "-f", "rename", "-d", "merge",
-                  remote_path, str(local_dir), timeout=TRANSFER_TIMEOUT)
-
     def download_many(self, remote_paths: list[str], local_dir: Path) -> None:
-        """Lädt Dateien unter ihrem Cloud-Namen in einen leeren Ordner. Der Aufrufer prüft den Inhalt."""
         plain = [p for p in remote_paths if not RENAMED.search(p.rsplit("/", 1)[1])]
         if plain:
             self._download(plain, local_dir)
@@ -213,11 +176,10 @@ class ProtonClient:
         self._change("trash", remote_path)
 
     def trash_many(self, items: dict[str, str]) -> dict[str, str]:
-        """{Kennung: Pfad} in den Papierkorb; liefert {Kennung: Grund} der gescheiterten."""
         return self._many("trash", items)  # fehlende sind schon weg, Ziel erreicht
 
-    def copy_many(self, items: dict[str, str], target_dir: str) -> dict[str, str]:
-        """Kopiert {Kennung: Pfad} in einen vorhandenen Ordner; liefert {Kennung: Grund} der gescheiterten."""
+    def archive_many(self, items: dict[str, str], target_dir: str) -> dict[str, str]:
+        self.ensure_folder(target_dir)
         return self._many("copy", items, target_dir, missing="in der Cloud nicht gefunden")
 
     def _many(self, command: str, items: dict[str, str], *target: str, missing: str | None = None) -> dict[str, str]:
@@ -235,17 +197,38 @@ class ProtonClient:
                         failed |= self._many(command, {uid: path}, *target, missing=missing)
                 elif missing:
                     failed |= {uid: missing for uid in batch}
-            except ProtonError as exc:
+            except CloudError as exc:
                 failed |= {uid: str(exc) for uid in batch}
         return failed
 
     def _batch(self, command: str, items: dict[str, str], *target: str) -> dict[str, str]:
         report = self._json("filesystem", command, "-j", *items.values(), *target)
         if not isinstance(report, list):
-            raise ProtonError(f"Unerwartete Antwort auf {command}: {report}")
+            raise CloudError(f"Unerwartete Antwort auf {command}: {report}")
         done = {item.get("uid"): item for item in report}
         return {uid: str(done.get(uid, {}).get("error", "keine Bestätigung von der CLI"))
                 for uid in items if done.get(uid, {}).get("ok") is not True}
 
-    def folder_size(self, remote_path: str) -> int:
-        return int(self._json("filesystem", "size", "-j", remote_path)["size"])
+    def uploaded_mark(self, path: str, size: int, sha1: str) -> str:
+        return sha1  # die CLI legt sie beim Hochladen ab
+
+    def name_problem(self, local: Path) -> str | None:
+        try:
+            literal_path(local)
+        except UnsupportedNameError as exc:
+            return str(exc)
+        return None
+
+
+def _node(raw: dict) -> Node:
+    name, revision = raw.get("name") or {}, raw.get("activeRevision") or {}
+    kind = "folder" if raw.get("type") == "folder" else "file"
+    # Proton Docs und Sheets lassen sich nicht herunterladen
+    if kind == "file" and (raw.get("type") != "file" or not revision.get("uid")
+                           or str(raw.get("mediaType")).startswith("application/vnd.proton.")):
+        kind = "other"
+    sha1 = (revision.get("claimedDigests") or {}).get("sha1") or ""
+    moment = revision.get("claimedModificationTime") or revision.get("creationTime") or raw.get("creationTime")
+    return Node(name.get("value") if name.get("ok") else None, kind, raw.get("uid", ""),
+                int(revision.get("claimedSize") or 0), datetime.fromisoformat(moment).timestamp() if moment else 0.0,
+                sha1, sha1 or (f"rev:{revision['uid']}" if revision.get("uid") else ""))

@@ -8,7 +8,8 @@ import time
 from typing import Callable
 from urllib.parse import urlsplit
 
-from backup_hub.proton import ProtonClient, ProtonError, default_binary
+from backup_hub.cloud import CloudError
+from backup_hub.proton import ProtonClient, default_binary
 
 TIMEOUT = 15 * 60
 CHECK_EVERY = 300
@@ -125,7 +126,7 @@ class Connection:
         try:
             connected = ProtonClient().check_session()
             state = {"connected": connected, "message": "" if connected else "Proton ist nicht verbunden."}
-        except ProtonError as exc:
+        except CloudError as exc:
             state = {"connected": None, "message": f"Proton nicht erreichbar: {exc}"}
         with self._lock:
             self._state, self._checked, self._busy = state, self._clock(), False

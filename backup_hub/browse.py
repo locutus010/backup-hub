@@ -13,10 +13,10 @@ from datetime import datetime
 from pathlib import Path
 
 from backup_hub import engine
+from backup_hub.cloud import Cloud, CloudError, Node, NotFoundError
 from backup_hub.config import Config, Job, Source, SyncPair
 from backup_hub.db import Database, Version
 from backup_hub.diff import ARCHIVE_FORMAT, WORK_DIR, file_sha1
-from backup_hub.proton import NotFoundError, ProtonClient, ProtonError
 from backup_hub.trees import RemoteFile, remote_file
 
 RESERVE = 1_000_000_000  # so viel bleibt beim Herunterladen immer frei
@@ -58,20 +58,15 @@ def _cloud_root(cfg: Config, job: Job) -> str:
     return engine.index_key(cfg, job) if isinstance(job, Source) else job.remote_path.rstrip("/")
 
 
-def _nodes(client: ProtonClient, folder: str) -> dict[str, dict]:
+def _nodes(client: Cloud, folder: str) -> dict[str, Node]:
     """Inhalt eines Cloud-Ordners, ohne Namen, die es auf dem NAS nicht geben kann."""
-    found = {}
-    for node in client.nodes(folder):
-        name = node.get("name") or {}
-        value = name.get("value", "")
-        if name.get("ok") and "/" not in value and "\0" not in value and value not in ("", ".", "..", WORK_DIR):
-            found[value] = node
-    return found
+    return {node.name: node for node in client.nodes(folder)
+            if node.name not in (None, "", ".", "..", WORK_DIR) and "/" not in node.name and "\0" not in node.name}
 
 
 # --- Ansehen
 
-def list_folder(cfg: Config, job: Job, db: Database, client: ProtonClient, folder: str) -> list[Entry]:
+def list_folder(cfg: Config, job: Job, db: Database, client: Cloud, folder: str) -> list[Entry]:
     if folder:
         safe_relpath(folder)
     prefix = f"{folder}/" if folder else ""
@@ -85,7 +80,7 @@ def list_folder(cfg: Config, job: Job, db: Database, client: ProtonClient, folde
     counts = Counter(v.relpath for v in old)
     entries = {}
     for name, node in nodes.items():
-        if node.get("type") == "folder":
+        if node.kind == "folder":
             entries[name] = Entry(name, "folder")
         elif there := remote_file(name, node):
             entries[name] = Entry(name, "file", there.size, there.mtime, counts[prefix + name],
@@ -103,7 +98,7 @@ def list_folder(cfg: Config, job: Job, db: Database, client: ProtonClient, folde
     return sorted(entries.values(), key=lambda e: (e.kind != "folder", e.name.casefold(), e.name))
 
 
-def history(cfg: Config, job: Job, db: Database, client: ProtonClient, relpath: str) -> list[dict]:
+def history(cfg: Config, job: Job, db: Database, client: Cloud, relpath: str) -> list[dict]:
     safe_relpath(relpath)
     old = db.versions(job.id, relpath)
     items = [{"id": v.id, "saved_at": v.saved_at or v.replaced_at, "size": v.size, "kind": v.kind}
@@ -121,7 +116,7 @@ def history(cfg: Config, job: Job, db: Database, client: ProtonClient, relpath: 
     return [{"id": None, "saved_at": saved_at, "size": there.size, "kind": "current"}, *items]
 
 
-def _find(client: ProtonClient, cloud_path: str) -> RemoteFile:
+def _find(client: Cloud, cloud_path: str) -> RemoteFile:
     folder, _, name = cloud_path.rpartition("/")
     try:
         node = _nodes(client, folder).get(name)
@@ -144,7 +139,7 @@ def _version(db: Database, job: Job, relpath: str, number: int | None) -> Versio
     return version
 
 
-def fetch(cfg: Config, job: Job, db: Database, client: ProtonClient, relpath: str, version: int | None,
+def fetch(cfg: Config, job: Job, db: Database, client: Cloud, relpath: str, version: int | None,
           folder: Path) -> Path:
     """Lädt eine Fassung in den leeren Ordner und prüft ihren Inhalt."""
     safe_relpath(relpath)
@@ -156,16 +151,16 @@ def fetch(cfg: Config, job: Job, db: Database, client: ProtonClient, relpath: st
     client.download_many([cloud_path], folder)
     path = folder / there.path
     if not path.is_file():
-        raise ProtonError("Die CLI hat keine Datei geliefert")
+        raise CloudError("Die CLI hat keine Datei geliefert")
     if there.sha1 and file_sha1(path) != there.sha1:
-        raise ProtonError("Prüfsumme des Downloads stimmt nicht")
+        raise CloudError("Prüfsumme des Downloads stimmt nicht")
     os.utime(path, (there.mtime, there.mtime))
     return path
 
 
 # --- Zurück aufs NAS
 
-def restore(cfg: Config, job: Job, db: Database, client: ProtonClient, relpath: str, version: int | None) -> str:
+def restore(cfg: Config, job: Job, db: Database, client: Cloud, relpath: str, version: int | None) -> str:
     """Legt eine Fassung aufs NAS, bei belegtem Namen daneben. Liefert den Pfad im Job-Ordner."""
     safe_relpath(relpath)
     old = _version(db, job, relpath, version)

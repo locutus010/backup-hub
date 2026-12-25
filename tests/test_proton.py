@@ -3,23 +3,8 @@ import subprocess
 import pytest
 
 from backup_hub import proton
-from backup_hub.proton import AuthError, NotFoundError, ProtonClient, ProtonError, UnsupportedNameError
-
-
-def test_list_maps_real_json_schema(remote):
-    remote.patch(folders=["/my-files", "/my-files/docs"], files={"/my-files/a.txt": ["hallo"]})
-    entries = {e.name: e for e in ProtonClient().list("/my-files")}
-    assert entries["a.txt"].path == "/my-files/a.txt"
-    assert (entries["a.txt"].is_dir, entries["a.txt"].size) == (False, 5)
-    assert entries["docs"].is_dir is True
-
-
-def test_list_skips_undecryptable_names_and_escapes_slash(monkeypatch):
-    client = ProtonClient()
-    monkeypatch.setattr(client, "_run", lambda *a, **k:
-                        '[{"name": {"ok": false}, "type": "file"},'
-                        ' {"name": {"ok": true, "value": "a/b"}, "type": "folder"}]')
-    assert [e.path for e in client.list("/my-files")] == ["/my-files/a\\/b"]
+from backup_hub.cloud import AuthError, CloudError, NotFoundError, UnsupportedNameError
+from backup_hub.proton import ProtonClient
 
 
 def test_ensure_folder_creates_all_levels_once(remote):
@@ -59,13 +44,12 @@ def test_upload_rejects_names_the_cli_cannot_take(remote, tmp_path, name):
         ProtonClient().upload(tmp_path / name, "/my-files")
 
 
-def test_move_download_trash_and_size(remote, tmp_path):
+def test_move_download_and_trash(remote, tmp_path):
     remote.patch(folders=["/my-files", "/my-files/x"], files={"/my-files/a.txt": ["hallo"]})
     client = ProtonClient()
     client.move("/my-files/a.txt", "/my-files/x")
-    client.download("/my-files/x/a.txt", tmp_path)
+    client.download_many(["/my-files/x/a.txt"], tmp_path)
     assert (tmp_path / "a.txt").read_text() == "hallo"
-    assert client.folder_size("/my-files/x") == 5
     client.trash("/my-files/x")
     assert remote.files == {}
 
@@ -73,7 +57,7 @@ def test_move_download_trash_and_size(remote, tmp_path):
 def test_move_detects_failure_despite_exit_code_zero(remote):
     files = {"/my-files/a.txt": ["neu"], "/my-files/x/a.txt": ["alt"]}
     remote.patch(folders=["/my-files", "/my-files/x"], files=files)
-    with pytest.raises(ProtonError, match="NodeWithSameNameExists"):
+    with pytest.raises(CloudError, match="NodeWithSameNameExists"):
         ProtonClient().move("/my-files/a.txt", "/my-files/x")
     assert remote.files == files
 
@@ -82,16 +66,16 @@ def test_move_detects_failure_despite_exit_code_zero(remote):
 def test_move_and_trash_never_assume_success(monkeypatch, output):
     client = ProtonClient()
     monkeypatch.setattr(client, "_run", lambda *a, **k: output)
-    with pytest.raises(ProtonError):
+    with pytest.raises(CloudError):
         client.move("/my-files/a", "/my-files/b")
-    with pytest.raises(ProtonError):
+    with pytest.raises(CloudError):
         client.trash("/my-files/a")
 
 
 def test_upload_error_names_the_reason(remote, tmp_path):
     (tmp_path / "x").write_text("Datei heißt wie ein Cloud-Ordner")
     remote.patch(folders=["/my-files", "/my-files/x"])
-    with pytest.raises(ProtonError, match="only upload a new version to a file"):
+    with pytest.raises(CloudError, match="only upload a new version to a file"):
         ProtonClient().upload(tmp_path / "x", "/my-files")
 
 
@@ -114,7 +98,7 @@ def test_upload_many_reports_failures_by_name(remote, tmp_path):
 def test_upload_many_distrusts_reports_that_do_not_add_up(monkeypatch, tmp_path, code, report):
     done = subprocess.CompletedProcess([], code, report, "")
     monkeypatch.setattr(proton.subprocess, "run", lambda *a, **k: done)
-    with pytest.raises(ProtonError):
+    with pytest.raises(CloudError):
         ProtonClient().upload_many([tmp_path / "a", tmp_path / "b"], "/my-files")
 
 
@@ -148,19 +132,19 @@ def test_missing_session(remote):
     remote.patch(logged_in=False)
     assert ProtonClient().check_session() is False
     with pytest.raises(AuthError):
-        ProtonClient().list("/my-files")
+        ProtonClient().nodes("/my-files")
 
 
 def test_missing_binary_and_timeout_become_proton_errors(remote, monkeypatch):
-    with pytest.raises(ProtonError, match="nicht ausführbar"):
-        ProtonClient("/nicht/da").list("/my-files")
+    with pytest.raises(CloudError, match="nicht ausführbar"):
+        ProtonClient("/nicht/da").nodes("/my-files")
 
     def hang(*args, **kwargs):
         raise subprocess.TimeoutExpired("proton-drive", 1)
 
     monkeypatch.setattr(proton.subprocess, "run", hang)
-    with pytest.raises(ProtonError, match="Zeitüberschreitung"):
-        ProtonClient().list("/my-files")
+    with pytest.raises(CloudError, match="Zeitüberschreitung"):
+        ProtonClient().nodes("/my-files")
 
 
 def test_default_binary_finds_local_bin_without_path(monkeypatch, tmp_path):
@@ -184,9 +168,9 @@ def test_listing_survives_a_briefly_locked_cli_database(remote, monkeypatch):
     monkeypatch.setattr(proton, "BUSY_SLEEP", 0.0)
     remote.put("/my-files/a", "1")
     remote.patch(busy={"list": 2})
-    assert [n["name"]["value"] for n in ProtonClient().nodes("/my-files")] == ["a"]
+    assert [n.name for n in ProtonClient().nodes("/my-files")] == ["a"]
     remote.patch(busy={"list": 99})
-    with pytest.raises(ProtonError, match="SQLITE_BUSY"):
+    with pytest.raises(CloudError, match="SQLITE_BUSY"):
         ProtonClient().nodes("/my-files")
 
 
@@ -194,18 +178,18 @@ def copy_items(*names):
     return {f"uid:/my-files/{n}": f"/my-files/{n}" for n in names}
 
 
-def test_copy_many_keeps_source_and_reports_taken_names(remote):
+def test_archive_many_keeps_source_and_reports_taken_names(remote):
     remote.put("/my-files/a", "alt")
     remote.put("/my-files/a", "neu")
     remote.put("/my-files/b", "b")
     remote.put("/my-files/ziel/b", "belegt")
-    failed = ProtonClient().copy_many(copy_items("a", "b"), "/my-files/ziel")
+    failed = ProtonClient().archive_many(copy_items("a", "b"), "/my-files/ziel")
     assert list(failed) == ["uid:/my-files/b"] and "SameName" in failed["uid:/my-files/b"]
     assert remote.files["/my-files/ziel/a"] == ["neu"] and remote.files["/my-files/a"] == ["alt", "neu"]
     assert remote.files["/my-files/ziel/b"] == ["belegt"]
 
 
-def test_copy_many_splits_into_batches(remote, monkeypatch):
+def test_archive_many_splits_into_batches(remote, monkeypatch):
     monkeypatch.setattr(proton, "NODE_BATCH", 2)
     for name in "abcde":
         remote.put(f"/my-files/{name}", name)
@@ -213,14 +197,14 @@ def test_copy_many_splits_into_batches(remote, monkeypatch):
     client, calls = ProtonClient(), []
     original = client._json
     client._json = lambda *args: calls.append(args) or original(*args)
-    assert client.copy_many(copy_items(*"abcde"), "/my-files/ziel") == {}
+    assert client.archive_many(copy_items(*"abcde"), "/my-files/ziel") == {}
     assert len(calls) == 3 and "/my-files/ziel/e" in remote.files
 
 
-def test_copy_many_missing_source_fails_only_that_one(remote):
+def test_archive_many_missing_source_fails_only_that_one(remote):
     remote.put("/my-files/a", "a")
     remote.folder("/my-files/ziel")
-    failed = ProtonClient().copy_many(copy_items("a", "fehlt"), "/my-files/ziel")
+    failed = ProtonClient().archive_many(copy_items("a", "fehlt"), "/my-files/ziel")
     assert failed == {"uid:/my-files/fehlt": "in der Cloud nicht gefunden"}
     assert "/my-files/ziel/a" in remote.files
 
@@ -237,5 +221,5 @@ def test_folder_created_by_someone_else_meanwhile_is_fine(remote, monkeypatch):
 
 def test_folder_that_cannot_be_created_is_an_error(remote):
     remote.patch(fail={"create-folder": 1})
-    with pytest.raises(ProtonError):
+    with pytest.raises(CloudError):
         ProtonClient().ensure_folder("/my-files/a")
