@@ -17,7 +17,6 @@ import base64
 import fcntl
 import json
 import os
-import signal
 import sys
 import threading
 import time
@@ -264,7 +263,6 @@ def webdav(options):
     server.cache, server.virtual = {}, set()
     server.authorization = "Basic " + base64.b64encode(
         f"{options['--w-user']}:{options['--w-password']}".encode()).decode()
-    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
     print(f"WebDAV server for {load()['account']['email']} started", flush=True)
     server.serve_forever()
 

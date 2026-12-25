@@ -39,11 +39,16 @@ class CloudInfo:
     backups: str  # Vorgabe für die Ordner der Backups
     archive: str
     folds_case: bool  # gelten „Foto.jpg“ und „foto.jpg“ als derselbe Name?
+    checksums: bool
+
+    def fold(self, name: str) -> str:
+        """Gleich für alle Schreibweisen, die der Anbieter nicht unterscheidet."""
+        return name.lower() if self.folds_case else name
 
 
 CLOUDS = {info.id: info for info in (
-    CloudInfo("proton", "Proton Drive", "/my-files", "/my-files/backup/nas", "/my-files/backup/archive", False),
-    CloudInfo("filen", "Filen", "", "/backup/nas", "/backup/archive", True),
+    CloudInfo("proton", "Proton Drive", "/my-files", "/my-files/backup/nas", "/my-files/backup/archive", folds_case=False, checksums=True),
+    CloudInfo("filen", "Filen", "", "/backup/nas", "/backup/archive", folds_case=True, checksums=False),
 )}
 
 

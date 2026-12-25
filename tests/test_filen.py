@@ -1,5 +1,6 @@
 import logging
 import os
+import signal
 import threading
 import time
 import unicodedata
@@ -241,6 +242,18 @@ def test_server_ends_with_the_client(filen_cloud):
             1 / 0
     assert not alive(pid)
     FilenClient().close()  # nie gestartet
+
+
+def test_server_ends_quickly_even_if_interrupts_are_ignored(filen_cloud):
+    """So erben es Unterprozesse, wenn eine Shell das Programm im Hintergrund startet."""
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        started = time.monotonic()
+        with FilenClient() as c:
+            c.nodes("/")
+        assert time.monotonic() - started < 5
+    finally:
+        signal.signal(signal.SIGINT, before)
 
 
 def test_dead_server_is_started_again(filen_cloud, client):

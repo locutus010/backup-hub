@@ -11,6 +11,7 @@ from backup_hub.browse import history
 from backup_hub.config import Config, Source
 from backup_hub.db import Database
 from backup_hub.engine import Cancelled, run_backup
+from backup_hub.filen import FilenClient
 from backup_hub.cloud import CloudError
 from backup_hub.proton import ProtonClient
 
@@ -451,3 +452,133 @@ def test_progress_reports_start_and_end(env):
     seen = []
     env.run(on_progress=seen.append)
     assert (seen[0].total, seen[0].done, seen[-1].done) == (2, 0, 2)
+
+
+# --- Filen: verschieben statt kopieren, keine Prüfsummen, kein Unterschied zwischen Groß- und Kleinschreibung
+
+FNAS, FOLD = "/backup/nas/docs", "/backup/archive/docs/2026-12-23_03-00-00"
+FKEY = f"filen:{FNAS}"
+
+
+@pytest.fixture
+def fenv(tmp_path, filen_cloud, monkeypatch):
+    monkeypatch.setattr(engine, "RETRY_SLEEP", 0.0)
+    env = Env(tmp_path, filen_cloud)
+    env.cfg.sources[0].cloud = "filen"
+
+    def run(**kwargs):
+        with FilenClient() as client:
+            return run_backup(env.cfg, env.db, client, LOG, **({"now": NOW} | kwargs))
+
+    env.run = run
+    return env
+
+
+def test_filen_first_and_second_run(fenv):
+    (fenv.src / "leer.txt").touch()
+    assert (fenv.run().new, set(fenv.remote.files)) == (3, {f"{FNAS}/a.txt", f"{FNAS}/leer.txt", f"{FNAS}/sub/b.txt"})
+    assert set(fenv.db.entries(FKEY)) == {"a.txt", "leer.txt", "sub/b.txt"}
+    result = fenv.run()
+    assert (result.status, result.new, result.changed, result.deleted) == ("ok", 0, 0, 0)
+
+
+def test_filen_moves_old_version_before_upload(fenv):
+    fenv.run()
+    fenv.change("a.txt", "neuer")
+    assert fenv.run().changed == 1
+    assert fenv.remote.files[f"{FOLD}/a.txt"] == ["hallo"] and fenv.remote.files[f"{FNAS}/a.txt"] == ["neuer"]
+    [version] = fenv.db.versions(fenv.job, "a.txt")
+    assert (version.kind, version.size, version.archive_path) == ("changed", 5, f"{FOLD}/a.txt")
+    (fenv.src / "sub/b.txt").unlink()
+    assert fenv.run().deleted == 1
+    assert fenv.remote.files[f"{FOLD}/sub/b.txt"] == ["welt"] and fenv.remote.trashed == {}
+
+
+def test_filen_keeps_file_when_archive_fails(fenv):
+    fenv.run()
+    fenv.change("a.txt", "neuer")
+    fenv.remote.patch(refuse=[f"{FNAS}/a.txt"])
+    before = fenv.db.entries(FKEY)
+    assert fenv.run().failed == 1
+    assert fenv.remote.files[f"{FNAS}/a.txt"] == ["hallo"] and fenv.db.entries(FKEY) == before
+
+
+def test_filen_upload_fails_after_move(fenv):
+    fenv.run()
+    fenv.change("a.txt", "neuer")
+    fenv.remote.patch(fail={"PUT": 99})
+    assert fenv.run().failed == 1
+    assert f"{FNAS}/a.txt" not in fenv.remote.files and fenv.remote.files[f"{FOLD}/a.txt"] == ["hallo"]
+    fenv.remote.patch(fail={})
+    assert fenv.run(now=NOW + timedelta(days=1)).changed == 1
+    assert len(fenv.db.versions(fenv.job, "a.txt")) == 1 and fenv.remote.files[f"{FNAS}/a.txt"] == ["neuer"]
+
+
+def test_filen_known_file_is_not_uploaded_again(fenv, tmp_path):
+    fenv.run()
+    before = fenv.remote.uids
+    fenv.db = Database(tmp_path / "neu.sqlite")
+    result = fenv.run()
+    assert (result.status, result.new, result.changed) == ("ok", 0, 0) and fenv.remote.uids == before
+    assert set(fenv.db.entries(FKEY)) == {"a.txt", "sub/b.txt"}
+
+
+def test_case_twins_first_is_saved_second_reported(fenv, caplog):
+    (fenv.src / "A.txt").write_text("anderer Inhalt")
+    result = fenv.run()
+    assert (result.status, result.new, result.failed) == ("ok_with_errors", 2, 1)
+    assert fenv.remote.files == {f"{FNAS}/A.txt": ["anderer Inhalt"], f"{FNAS}/sub/b.txt": ["welt"]}
+    assert "a.txt" in caplog.text and "Groß- und Kleinschreibung" in caplog.text
+    assert ("übersprungen", "a.txt") in fenv.run(dry_run=True).planned
+
+
+def test_case_twin_of_indexed_file_never_replaces_it(fenv):
+    fenv.run()
+    (fenv.src / "A.txt").write_text("Zwilling")
+    (fenv.src / "SUB").mkdir()
+    (fenv.src / "SUB" / "b.txt").write_text("Zwilling")
+    assert fenv.run().failed == 2
+    assert fenv.remote.files == {f"{FNAS}/a.txt": ["hallo"], f"{FNAS}/sub/b.txt": ["welt"]}
+    (fenv.src / "a.txt").unlink()
+    result = fenv.run()  # jetzt ist der Platz frei
+    assert (result.deleted, result.new, result.failed) == (1, 1, 1)
+    assert fenv.remote.files[f"{FNAS}/A.txt"] == ["Zwilling"] and fenv.remote.files[f"{FOLD}/a.txt"] == ["hallo"]
+
+
+def test_case_rename_of_folder_keeps_old_versions(fenv):
+    fenv.run()
+    os.rename(fenv.src / "sub", fenv.src / "Sub")
+    fenv.change("Sub/b.txt", "neu")
+    assert (fenv.run().status, fenv.remote.files[f"{FOLD}/sub/b.txt"]) == ("ok", ["welt"])
+    assert [v for p, v in fenv.remote.files.items() if p.lower() == f"{FNAS}/sub/b.txt"] == [["neu"]]
+    assert fenv.run().status == "ok"
+
+
+def test_lost_index_and_case_rename_still_keep_the_old_version(fenv, tmp_path):
+    fenv.run()
+    os.rename(fenv.src / "a.txt", fenv.src / "A.txt")
+    fenv.change("A.txt", "neu")
+    fenv.db = Database(tmp_path / "neu.sqlite")
+    assert fenv.run().status == "ok"
+    assert fenv.remote.files[f"{FOLD}/a.txt"] == ["hallo"] and fenv.remote.files[f"{FNAS}/A.txt"] == ["neu"]
+    [version] = fenv.db.versions(fenv.job, "A.txt")
+    assert version.archive_path == f"{FOLD}/a.txt"
+
+
+def test_filen_cleanup_uses_the_trash(fenv):
+    fenv.run()
+    fenv.change("a.txt", "neuer")
+    fenv.run()
+    fenv.run(now=NOW + timedelta(days=100))
+    assert f"{FOLD}/a.txt" in fenv.remote.trashed and fenv.db.versions(fenv.job, "a.txt") == []
+
+
+def test_filen_without_login_changes_nothing(fenv, tmp_path):
+    (tmp_path / "filen" / ".filen-cli-auth-config").unlink()
+    result = fenv.run()
+    assert result.status == "failed" and "Anmeldung bei Filen" in result.message
+
+
+def test_case_twins_do_not_matter_for_proton(env):
+    (env.src / "A.txt").write_text("anderer Inhalt")
+    assert env.run().new == 3

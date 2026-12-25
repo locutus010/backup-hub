@@ -142,6 +142,7 @@ def run_backup(cfg: Config, db: Database, client: Cloud, log: logging.Logger,
 
     deletions: list[_Gone] = []
     uploads: list[_Upload] = []
+    twins: dict[str, str] = {}
     for src in cfg.sources:
         try:
             local = scan_source(Path(src.local_path))
@@ -150,7 +151,9 @@ def run_backup(cfg: Config, db: Database, client: Cloud, log: logging.Logger,
         indexed = db.entries(index_key(cfg, src))
         if indexed and not local:
             return RunResult("failed", f"Quelle ist leer, Abbruch zur Sicherheit: {src.local_path}")
-        d = compute_diff(local, indexed)
+        found = _case_twins(client, local, indexed)
+        twins |= found
+        d = compute_diff({rp: st for rp, st in local.items() if rp not in found}, indexed)
         deletions += [_Gone(src, rp, indexed[rp].size) for rp in d.deleted]
         uploads += [_Upload(src, "new", rp, local[rp]) for rp in d.new]
         uploads += [_Upload(src, "changed", rp, local[rp]) for rp in d.changed]
@@ -158,14 +161,32 @@ def run_backup(cfg: Config, db: Database, client: Cloud, log: logging.Logger,
     if problem:
         return RunResult("failed", problem)
 
+    for rp, kept in twins.items():
+        log.error("Übersprungen: %s unterscheidet sich nur in Groß- und Kleinschreibung von %s. Für %s ist das derselbe "
+                  "Name, bitte umbenennen.", _printable(rp), _printable(kept), client.info.label)
+
     if dry_run:
         words = {"new": "hochladen", "changed": "neue Version"}
         planned = [("ins Archiv", g.relpath) for g in deletions] + [(words[u.kind], u.relpath) for u in uploads]
+        planned += [("übersprungen", rp) for rp in twins]
         for action, rp in planned:
             log.info("%s: %s", action, _printable(rp))
         return RunResult(message=f"Probelauf: {len(planned)} Aktion(en), nichts geändert.",
                          planned=[(action, _printable(rp)) for action, rp in planned])
-    return _Run(cfg, db, client, log, on_progress, now or datetime.now()).execute(deletions, uploads)
+    run = _Run(cfg, db, client, log, on_progress, now or datetime.now())
+    run.result.failed = len(twins)
+    return run.execute(deletions, uploads)
+
+
+def _case_twins(client: Cloud, local: dict[str, FileStat], indexed: dict[str, FileStat]) -> dict[str, str]:
+    """Pfade, die in der Cloud einen anderen überschreiben würden, und wer dort den Vorrang hat."""
+    first: dict[str, str] = {}
+    twins = {}
+    for relpath in sorted(local, key=lambda rp: (rp not in indexed, rp)):
+        kept = first.setdefault(client.info.fold(relpath), relpath)
+        if kept != relpath:
+            twins[relpath] = kept
+    return twins
 
 
 @dataclass
@@ -235,11 +256,12 @@ class _Run:
     def _archive_path(self, src: Source, relpath: str) -> str:
         return f"{archive_dir(self.cfg.roots(src.cloud).archive, src.remote_path, self.now)}/{relpath}"
 
-    def _add_version(self, src: Source, relpath: str, kind: str, size: int, sha1: str = "", modified: str = "") -> None:
+    def _add_version(self, src: Source, relpath: str, kind: str, size: int, sha1: str = "", modified: str = "",
+                     archived: str | None = None) -> None:
         saved_at = self.db.uploaded_at(index_key(self.cfg, src), relpath) or modified
         self.db.add_version(src.id, relpath, saved_at=saved_at, size=size, kind=kind, sha1=sha1,
                             replaced_at=self.now.astimezone(timezone.utc).isoformat(timespec="seconds"),
-                            archive_path=self._archive_path(src, relpath))
+                            archive_path=archived or self._archive_path(src, relpath))
 
     def _already_kept(self, up: _Upload, node: Node) -> bool:
         """Liegt genau diese Fassung nach einem gescheiterten Upload schon im Archiv?"""
@@ -303,7 +325,7 @@ class _Run:
             found: dict[str, Node] = {}
 
             def step() -> None:
-                found.update({n.name: n for n in self.client.nodes(remote_dir)
+                found.update({self.client.info.fold(n.name): n for n in self.client.nodes(remote_dir)
                               if n.kind != "folder" and n.name is not None})
 
             try:
@@ -314,7 +336,7 @@ class _Run:
         return self.present.get(remote_dir, {})
 
     def _keep_old(self, group: list[_Upload], remote_dir: str) -> list[_Upload]:
-        """Kopiert alte Fassungen ins Archiv. Liefert, was danach hochgeladen werden darf."""
+        """Bringt alte Fassungen ins Archiv. Liefert, was danach hochgeladen werden darf."""
         try:
             present = self._in_cloud(group[0].src, remote_dir)
         except CloudError as exc:
@@ -323,16 +345,16 @@ class _Run:
             return []
         ready, replaced = [], {}
         for up in group:
-            node = present.get(up.local.name)
+            node = present.get(self.client.info.fold(up.local.name))
             try:
-                if node and _same_content(up, node):
+                if node and self._same_content(up, node):
                     self.db.upsert_file(index_key(self.cfg, up.src), up.relpath, up.stat)
                     self.log.info("Unverändert in der Cloud: %s", self._target(up.src, up.relpath))
                 elif node and self._already_kept(up, node):
                     up.kind = "changed"
                     ready.append(up)
                 elif node:
-                    replaced[node.uid] = up
+                    replaced[node.uid] = up, node
                 else:
                     ready.append(up)
             except OSError as exc:
@@ -341,23 +363,30 @@ class _Run:
             return ready
 
         archive = self._archive_path(group[0].src, group[0].relpath).rsplit("/", 1)[0]
-        paths = {uid: f"{remote_dir}/{up.local.name}" for uid, up in replaced.items()}
+        paths = {uid: f"{remote_dir}/{node.name}" for uid, (_, node) in replaced.items()}
         try:
             failed = self.client.archive_many(paths, archive)
         except CloudError as exc:
             failed = {uid: str(exc) for uid in replaced}
-        for uid, up in replaced.items():
+        for uid, (up, node) in replaced.items():
             if uid in failed:
-                # Ohne Kopie ginge die alte Fassung verloren.
+                # Ohne Archiv ginge die alte Fassung verloren.
                 self.fail(paths[uid], f"alte Fassung nicht gesichert: {failed[uid]}")
                 continue
-            node = present[up.local.name]
             modified = datetime.fromtimestamp(node.mtime, timezone.utc).isoformat() if node.mtime else ""
             # Schon jetzt eintragen: Kommt der Upload an, aber keine Bestätigung, fehlte sie sonst in der Liste.
-            self._add_version(up.src, up.relpath, "changed", node.size, node.sha1, modified)
+            self._add_version(up.src, up.relpath, "changed", node.size, node.sha1, modified,
+                              f"{archive}/{node.name}")
             up.kind = "changed"
             ready.append(up)
         return ready
+
+    def _same_content(self, up: _Upload, node: Node) -> bool:
+        if node.size != up.stat.size:
+            return False
+        if not self.client.info.checksums:  # dann gilt dieselbe Regel wie beim Erkennen von Änderungen auf dem NAS
+            return abs(node.mtime - up.stat.mtime_ns / 1e9) <= 1
+        return bool(node.sha1) and file_sha1(up.local) == node.sha1
 
     # --- Aufräumen
 
@@ -381,10 +410,6 @@ class _Run:
             pass
         except CloudError as exc:
             self.log.warning("Archiv-Aufräumen übersprungen: %s", exc)
-
-
-def _same_content(up: _Upload, node: Node) -> bool:
-    return bool(node.sha1) and node.size == up.stat.size and file_sha1(up.local) == node.sha1
 
 
 def _upload_group(client: Cloud, group: list[_Upload], remote_dir: str,

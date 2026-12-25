@@ -119,7 +119,9 @@ def history(cfg: Config, job: Job, db: Database, client: Cloud, relpath: str) ->
 def _find(client: Cloud, cloud_path: str) -> RemoteFile:
     folder, _, name = cloud_path.rpartition("/")
     try:
-        node = _nodes(client, folder).get(name)
+        nodes = _nodes(client, folder)
+        fold = client.info.fold
+        node = nodes.get(name) or next((n for n in nodes.values() if fold(n.name) == fold(name)), None)
     except NotFoundError:
         node = None
     there = remote_file(name, node) if node else None

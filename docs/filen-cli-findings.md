@@ -30,7 +30,8 @@ Quellen: Aufrufe der installierten CLI (nur lesend), Quelltext `FilenCloudDienst
 ### WebDAV-Server der CLI
 
 `filen --skip-update webdav --w-user U --w-password P --w-hostname 127.0.0.1 --w-port N`. Bereit nach etwa 0,5 s, ohne Passwort
-Antwort 401, fehlender Ordner 404, `SIGINT` beendet ihn sauber (alles erprobt).
+Antwort 401, fehlender Ordner 404 (alles erprobt). Beendet wird er mit `SIGTERM`; `SIGINT` ignorieren Unterprozesse, wenn eine Shell das
+Programm im Hintergrund gestartet hat.
 
 | Thema | Befund | Beleg |
 |---|---|---|

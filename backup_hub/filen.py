@@ -6,7 +6,6 @@ import http.client
 import logging
 import os
 import secrets
-import signal
 import socket
 import subprocess
 import tempfile
@@ -83,7 +82,7 @@ class FilenClient(Cloud):
 
     def _stop(self) -> None:
         if self._server and self._server.poll() is None:
-            self._server.send_signal(signal.SIGINT)
+            self._server.terminate()  # SIGINT ignorieren Unterprozesse, wenn eine Shell uns im Hintergrund gestartet hat
             try:
                 self._server.wait(10)
             except subprocess.TimeoutExpired:

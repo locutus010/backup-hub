@@ -10,6 +10,7 @@ from backup_hub import browse, config
 from backup_hub.config import Config, Source, SyncPair
 from backup_hub.db import Database
 from backup_hub.engine import run_backup
+from backup_hub.filen import FilenClient
 from backup_hub.cloud import CloudError, NotFoundError
 from backup_hub.proton import ProtonClient
 
@@ -272,3 +273,26 @@ def test_download_retries_busy_cli(three, tmp_path, remote, monkeypatch):
     monkeypatch.setattr("backup_hub.proton.BUSY_SLEEP", 0)
     remote.patch(busy={"download": 2})
     assert three.fetch("a.txt", None, tmp_path).read_text() == "drei!!"
+
+
+def test_versions_of_a_filen_job(tmp_path, filen_cloud):
+    world = World(tmp_path)
+    world.src.cloud, world.client = "filen", FilenClient()
+    with world.client:
+        world.write("Tief/a.txt", "eins")
+        world.write("Tief/leer.txt", "")
+        world.backup(1)
+        world.write("Tief/a.txt", "zwei!")
+        world.backup(2)
+        (world.root / "Tief/leer.txt").unlink()
+        world.backup(3)
+        assert [(e.name, e.versions, e.deleted) for e in world.list("Tief")] == [("a.txt", 1, False), ("leer.txt", 1, True)]
+        current, old = world.history("Tief/a.txt")
+        assert (current["kind"], current["size"], old["size"]) == ("current", 5, 4)
+        for version, text in ((None, "zwei!"), (old["id"], "eins")):
+            folder = tmp_path / f"laden-{version}"
+            folder.mkdir()
+            assert world.fetch("Tief/a.txt", version, folder).read_text() == text
+        [gone] = world.history("Tief/leer.txt")
+        assert world.restore("Tief/leer.txt", gone["id"]) == "Tief/leer.txt"
+        assert (world.root / "Tief/leer.txt").read_bytes() == b""

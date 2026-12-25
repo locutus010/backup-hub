@@ -5,6 +5,7 @@ import logging
 import os
 import random
 import shutil
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -28,6 +29,9 @@ class MemoryCloud(Cloud):
         super().__init__()
         self.rng, self.failing = rng, 0.0
         self.folders, self.files, self.trashed = {"/my-files", ROOT}, {}, []
+
+    def real(self, path):
+        return path
 
     def _maybe_fail(self):
         if self.rng.random() < self.failing:
@@ -105,6 +109,60 @@ class MemoryCloud(Cloud):
     def trash(self, path):
         self._maybe_fail()
         self.drop(path)
+
+
+class FilenMemory(MemoryCloud):
+    """Verhält sich wie Filen: keine Prüfsummen, neue Kennung je Upload, Namen ohne Groß- und Kleinschreibung."""
+
+    info = CLOUDS["filen"]
+
+    def __init__(self, rng):
+        super().__init__(rng)
+        self.uids, self.serial, self.marks = {}, itertools.count(1), {}
+
+    def real(self, path):
+        """Vorhandene Schreibweise, sonst die gewünschte unter dem vorhandenen Ordner."""
+        if not path:
+            return ""
+        above, _, name = path.rpartition("/")
+        path = f"{self.real(above)}/{name}"
+        return next((p for p in [*self.files, *self.folders] if p.lower() == path.lower()), path)
+
+    def put(self, path, text, mtime):
+        there = self.real(path)
+        path = f"{self.real(path.rpartition('/')[0])}/{path.rpartition('/')[2]}"
+        if there != path and there in self.files:
+            self.files[path] = self.files.pop(there)
+        super().put(path, text, mtime)
+        self.uids[path] = f"k{next(self.serial)}"
+
+    def drop(self, path):
+        super().drop(self.real(path))
+
+    def _nodes(self, path):
+        return [replace(n, uid=self.uids[f"{self.real(path)}/{n.name}"], mark="rev:" + self.uids[f"{self.real(path)}/{n.name}"],
+                        sha1="") if n.kind == "file" else n for n in super()._nodes(self.real(path))]
+
+    def exists(self, path):
+        return super().exists(self.real(path))
+
+    def ensure_folder(self, path):
+        parts = path.split("/")
+        for i in range(2, len(parts) + 1):
+            self.folders.add(self.real("/".join(parts[:i])))
+
+    def upload_many(self, paths, folder):
+        self.marks = {}
+        failed = super().upload_many(paths, folder)
+        self.marks = {f"{folder}/{p.name}": "rev:" + self.uids[self.real(f"{folder}/{p.name}")]
+                      for p in paths if p.name not in failed}
+        return failed
+
+    def uploaded_mark(self, path, size, sha1):
+        return self.marks[path]
+
+    def download_many(self, paths, folder):
+        super().download_many([self.real(p) for p in paths], folder)
 
 
 @pytest.mark.parametrize("seed", range(150))
