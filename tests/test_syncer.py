@@ -420,6 +420,30 @@ def test_local_trash_expires(env, tmp_path):
     assert {p.name for p in trash.iterdir()} == {"2026-11-24_12-00-00", "eigenes"}
 
 
+@pytest.mark.parametrize("days, survivors", [
+    (30, {"12-22", "12-13", "11-23"}),  # Vorgabe; genau 30 Tage alt bleibt noch
+    (1, {"12-22"}), (9, {"12-22"}), (10, {"12-22", "12-13"}), (400, {"12-22", "12-13", "11-23", "2025"}),
+    (0, {"12-22", "12-13", "11-23", "2025"}),  # nie automatisch
+    (-5, {"12-22", "12-13", "11-23", "2025"}), (10**12, {"12-22", "12-13", "11-23", "2025"}),  # von Hand in die Datei geschrieben
+])
+def test_local_trash_is_kept_as_long_as_the_job_says(env, days, survivors):
+    trash = env.nas / ".backup-hub" / "papierkorb"
+    folders = {"12-22": "2026-12-22_12-00-00", "12-13": "2026-12-13_12-00-00", "11-23": "2026-11-23_12-00-00", "2025": "2025-12-23_12-00-00"}
+    for name in folders.values():
+        (trash / name).mkdir(parents=True)
+        (trash / name / "x").write_text("x")
+    env.cfg.sync[0].trash_days = days
+    assert env.run().status == "ok"
+    assert {p.name for p in trash.iterdir()} == {folders[s] for s in survivors}
+
+
+def test_dry_run_leaves_the_trash_alone(env):
+    old = env.nas / ".backup-hub/papierkorb/2025-01-01_12-00-00"
+    old.mkdir(parents=True)
+    env.run(dry_run=True)
+    assert old.exists()
+
+
 def test_network_loss_aborts(env, remote, monkeypatch):
     remote.put(f"{C}/c1/x", "1")
     remote.put(f"{C}/c2/x", "2")

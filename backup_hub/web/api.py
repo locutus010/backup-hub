@@ -156,6 +156,10 @@ def _job(r: Request, old: Job | None = None) -> Job:
     if kind == "backup":
         job: Job = Source(**values, keep_days=r._typed("keep_days", int))
     elif kind == "sync":
+        if "trash_days" in r.body:
+            values["trash_days"] = r._typed("trash_days", int)
+        elif isinstance(old, SyncPair):
+            values["trash_days"] = old.trash_days
         job = SyncPair(**values)
     else:
         raise ApiError(400, "Unbekannte Art von Job.")

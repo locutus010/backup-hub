@@ -100,6 +100,7 @@ input[type=checkbox] { width: 1.15rem; min-height: 1.15rem; accent-color: var(--
 .lead h1 + p { margin-top: .15rem; }
 
 /* Jobs */
+.new-job > form { margin-bottom: 1.5rem; }
 .table { background: var(--surface); border: 1px solid var(--line); border-radius: .75rem; }
 .job { display: grid; grid-template-columns: minmax(12rem, 1.35fr) 9.25rem minmax(10.5rem, 1fr) 9.5rem 9.75rem; gap: 1.5rem; align-items: center; }
 .labels { padding: .6rem 1.25rem; border-bottom: 1px solid var(--line); color: var(--soft); font-size: .8125rem; font-weight: 500; }

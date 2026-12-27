@@ -42,7 +42,7 @@ function folderPicker(input, address, label) {
 // clouds = Stand der Verbindungen.
 export function jobForm(job, settings, clouds, done) {
   const isNew = !job;
-  const values = job ?? { kind: "backup", name: "", local_path: "", remote_path: "", schedule: "daily 03:00", paused: false, keep_days: 90 };
+  const values = job ?? { kind: "backup", name: "", local_path: "", remote_path: "", schedule: "daily 03:00", paused: false, keep_days: 90, trash_days: 30 };
   const [often, first, second] = values.schedule.split(" ");
   const ids = Object.keys(clouds);
   const cloud = options(h("select"), ids.map((id) => [id, clouds[id].label]), values.cloud ?? ids.find((id) => clouds[id].connected) ?? ids[0]);
@@ -57,6 +57,7 @@ export function jobForm(job, settings, clouds, done) {
   const terms = [[30, "30 Tage"], [90, "90 Tage"], [365, "1 Jahr"], [0, "Unbegrenzt"]];
   if (values.kind === "backup" && !terms.some(([d]) => d === values.keep_days)) terms.unshift([values.keep_days, `${values.keep_days} Tage`]);
   const keep = options(h("select"), terms, String(values.keep_days ?? 90));
+  const trash = h("input", { type: "number", min: "0", max: "36500", step: "1", inputmode: "numeric", required: true, value: String(values.trash_days ?? 30) });
   const paused = h("input", { type: "checkbox", checked: values.paused });
 
   const remoteField = field("Ordner in der Cloud", remote, "", folderPicker(remote, () => `cloud?cloud=${cloud.value}&`, "Ordner in der Cloud"));
@@ -65,6 +66,7 @@ export function jobForm(job, settings, clouds, done) {
   const dayField = field("Wochentag", weekday);
   const timeField = field("Uhrzeit", time);
   const keepField = field("Alte Versionen behalten", keep);
+  const trashField = field("Tage im NAS-Papierkorb", trash, "");
   const summary = h("p", { class: "soft", "aria-live": "polite" });
   const problem = h("p", { class: "note error", role: "alert", hidden: true });
   const show = (text) => { problem.textContent = text; problem.hidden = false; };
@@ -87,6 +89,11 @@ export function jobForm(job, settings, clouds, done) {
     cloudButton.hidden = backup;
     if (backup) remoteField.querySelector(".picker").hidden = true;
     keepField.hidden = !backup;
+    trashField.hidden = trash.disabled = backup;  // ausgeblendet darf es das Speichern nicht aufhalten
+    const days = trash.value === "" ? NaN : Number(trash.value);
+    const shorter = values.kind === "sync" && !isNew && days > 0 && (values.trash_days === 0 || days < values.trash_days);
+    trashField.querySelector(".hint").textContent = days === 0 ? "0 heißt: Der Papierkorb wird nie automatisch geleert."
+      : shorter ? "Kürzer als bisher: Der nächste Lauf löscht alles Ältere endgültig." : "Danach endgültig gelöscht. 0 heißt nie.";
     dayField.hidden = repeat.value !== "weekly";
     timeField.hidden = !["daily", "weekly"].includes(repeat.value);
     const moment = { hourly: "jede Stunde", daily: `täglich um ${time.value}`,
@@ -112,7 +119,7 @@ export function jobForm(job, settings, clouds, done) {
     h("h2", {}, isNew ? "Neuer Job" : `${values.name} bearbeiten`),
     h("div", { class: "fields" }, field("Name", name), isNew && field("Art", kind), isNew && cloudField),
     h("div", { class: "fields" }, field("Ordner auf dem NAS", local, undefined, folderPicker(local, () => "nas?", "Ordner auf dem NAS")), remoteField),
-    h("div", { class: "fields" }, field("Wie oft", repeat), dayField, timeField, keepField),
+    h("div", { class: "fields" }, field("Wie oft", repeat), dayField, timeField, keepField, trashField),
     !isNew && h("p", {}, h("label", { class: "check" }, paused, "Zeitplan pausieren")),
     h("p", {}), summary, problem, confirm, h("p", {}),
     h("div", { class: "spread" },
@@ -126,7 +133,8 @@ export function jobForm(job, settings, clouds, done) {
     const schedule = { hourly: "hourly", manual: "manual", daily: `daily ${time.value}`,
       weekly: `weekly ${weekday.value} ${time.value}` }[repeat.value];
     const body = { kind: kind.value, name: name.value, local_path: local.value.trim(), remote_path: remote.value.trim(),
-      schedule, paused: paused.checked, keep_days: Number(keep.value), cloud: cloud.value };
+      schedule, paused: paused.checked, cloud: cloud.value,
+      ...(kind.value === "sync" ? { trash_days: Number(trash.value) } : { keep_days: Number(keep.value) }) };
     try {
       done(await api(isNew ? "POST" : "PUT", isNew ? "/api/jobs" : `/api/jobs/${values.id}`, body));
     } catch (error) {

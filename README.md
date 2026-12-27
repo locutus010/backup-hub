@@ -171,7 +171,8 @@ docker exec -it backup-hub backup-hub password
 - **Beide Seiten geändert:** Die neuere Datei behält ihren Namen, die ältere liegt als `Brief (Konflikt 2026-12-23).txt`
   daneben, auf beiden Seiten.
 - **Hier gelöscht, dort geändert:** Die geänderte Datei bleibt.
-- **Papierkörbe:** Auf dem NAS liegt Gelöschtes 30 Tage unter `<ordner>/.backup-hub/papierkorb/` und lässt sich in der
+- **Papierkörbe:** Auf dem NAS liegt Gelöschtes unter `<ordner>/.backup-hub/papierkorb/`, 30 Tage oder so lange, wie du es beim
+  Job einstellst (0 = unbegrenzt). Älteres löscht der nächste Lauf endgültig. Bis dahin lässt es sich in der
   Oberfläche zurücklegen. In der Cloud liegt es in deren Papierkorb, bis er geleert wird.
 - **Notbremse:** Bei mehr als 50 Löschungen, oder mehr als 20 % des Ordners ab 11 Löschungen, hält der Job an und zeigt die
   Liste. Gelöscht wird erst, wenn du genau diese Liste freigibst.
@@ -225,6 +226,7 @@ name = "Dokumente"
 local_path = "/mnt/nas/dokumente"
 remote_path = "/my-files/Dokumente"   # beim Sync der volle Cloud-Pfad
 schedule = "hourly"
+trash_days = 30                   # Tage im NAS-Papierkorb, 0 = unbegrenzt
 ```
 
 ```bash

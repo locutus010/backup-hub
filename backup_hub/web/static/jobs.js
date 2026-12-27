@@ -53,7 +53,7 @@ export function jobsView(main, { refresh }) {
   const subtitle = h("p", { class: "soft" });
   const add = h("button", { type: "button", class: "main", hidden: true, onclick: () => edit("neu") }, icon("add"), "Job anlegen");
   const alert = h("div");
-  const formSlot = h("div");
+  const formSlot = h("div", { class: "new-job" });
   const list = h("ul", { class: "jobs" });
   const table = h("div", { class: "table" }, h("div", { class: "job labels", "aria-hidden": "true" }, h("span", {}, "Job"), h("span", {}, "Letzte 14 Tage"),
     h("span", {}, "Letzter Lauf"), h("span", {}, "Nächster Lauf"), h("span")), list);
@@ -101,7 +101,7 @@ export function jobsView(main, { refresh }) {
       h("p", { class: "break" }, `Angehalten: ${count(n, "Datei würde", "Dateien würden")} gelöscht, ungewöhnlich viele. Bisher ist nichts passiert.`),
       deletions
         ? [grouped(deletions, deletions.length),
-          h("p", { class: "small" }, `Gelöschtes liegt 30 Tage im NAS-Papierkorb oder im Papierkorb von ${status.clouds[job.cloud].label}. `
+          h("p", { class: "small" }, `Gelöschtes liegt ${job.trash_days ? count(job.trash_days, "Tag", "Tage") : "unbegrenzt"} im NAS-Papierkorb oder im Papierkorb von ${status.clouds[job.cloud].label}. `
             + "Willst du die Dateien behalten, leg sie dort wieder an, wo sie fehlen, und versuch es erneut."), h("p", {}),
           h("div", { class: "actions" }, send(job, `${count(n, "Datei", "Dateien")} löschen`, "run", { approved_run: job.blocked_run }, { class: "danger" }),
             send(job, "Erneut versuchen", "run", {}, { "data-key": `${job.id}-nochmal` }))]

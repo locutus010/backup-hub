@@ -27,6 +27,9 @@ def config_path() -> Path:
     return config_dir() / "config.toml"
 
 
+MOST_DAYS = 36500
+
+
 class UnknownJob(KeyError):
     pass
 
@@ -66,6 +69,7 @@ class SyncPair:
     schedule: str = "manual"
     paused: bool = False
     cloud: str = "proton"
+    trash_days: int = 30  # so lange bleibt Gelöschtes im NAS-Papierkorb, 0 = unbegrenzt
 
     def __post_init__(self) -> None:
         self.id = self.id or _derived_id("sync", self.name)
@@ -179,6 +183,8 @@ def _validate_sync(pairs: list[SyncPair]) -> None:
         if not os.path.isabs(p.local_path):
             raise ValueError(f"Lokaler Sync-Pfad muss absolut sein: {p.local_path}")
         _check_cloud_path(p.cloud, p.remote_path)
+        if not 0 <= p.trash_days <= MOST_DAYS:
+            raise ValueError(f"Tage im NAS-Papierkorb: erlaubt sind 0 (nie automatisch leeren) bis {MOST_DAYS}.")
     _no_overlap("Lokale Sync-Ordner", [os.path.normpath(p.local_path) + "/" for p in pairs])
 
 

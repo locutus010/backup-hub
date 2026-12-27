@@ -7,7 +7,7 @@ import shutil
 import tempfile
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -23,7 +23,6 @@ from backup_hub.trees import LocalFile, RemoteFile, Tree, mark_case_twins, nfc, 
 MAX_DELETES = 50
 MAX_DELETE_SHARE = 0.2
 SHARE_FROM = 10  # darunter zählt der Anteil nicht, sonst stoppen kleine Ordner ständig
-TRASH_DAYS = 30
 ORDER = (Action.CONFLICT, Action.UPLOAD, Action.DOWNLOAD, Action.TRASH_LOCAL, Action.TRASH_REMOTE)
 DELETIONS = (Action.TRASH_LOCAL, Action.TRASH_REMOTE)
 
@@ -570,14 +569,15 @@ class _Run:
         self.db.sync_put_folder(plan.key, name)
 
     def _empty_old_trash(self, plan: _Plan) -> None:
-        trash = plan.work / "papierkorb"
-        if not trash.is_dir() or trash.is_symlink():
+        trash, seconds = plan.work / "papierkorb", plan.pair.trash_days * 86400
+        # Eine negative Zahl kann nur von Hand in die Config geraten sein: lieber alles behalten als alles löschen.
+        if seconds <= 0 or not trash.is_dir() or trash.is_symlink():
             return
         for folder in trash.iterdir():
             try:
                 moment = datetime.strptime(folder.name, ARCHIVE_FORMAT)
             except ValueError:
                 continue
-            if folder.is_dir() and not folder.is_symlink() and moment < self.now - timedelta(days=TRASH_DAYS):
+            if folder.is_dir() and not folder.is_symlink() and (self.now - moment).total_seconds() > seconds:
                 shutil.rmtree(folder, ignore_errors=True)
                 self.log.info("%s: NAS-Papierkorb vom %s geleert", plan.pair.name, folder.name)

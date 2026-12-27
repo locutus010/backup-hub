@@ -114,7 +114,7 @@ remote_path = "/my-files/Doku"
 
 def test_jobs_roundtrip_with_ids():
     source = Source("a", "/x", "a", id="0123abcd", schedule="daily 03:00", paused=True, keep_days=7)
-    pair = SyncPair("b", "/y", "/my-files/B", id="ffff0000", schedule="hourly")
+    pair = SyncPair("b", "/y", "/my-files/B", id="ffff0000", schedule="hourly", trash_days=7)
     config.save(Config(sources=[source], sync=[pair]))
     loaded = config.load()
     assert loaded.jobs == [source, pair]
@@ -125,10 +125,20 @@ def test_jobs_roundtrip_with_ids():
     (Config(sources=[Source("a", "/x", "a", id="1")], sync=[SyncPair("s", "/s", "/my-files/S", id="1")]), "Kennung"),
     (Config(sources=[Source("a", "/x", "a", schedule="täglich")]), "Zeitplan"),
     (Config(sources=[Source("a", "/x", "a", keep_days=-1)]), "negativ"),
+    (Config(sync=[SyncPair("s", "/s", "/my-files/S", trash_days=-1)]), "NAS-Papierkorb"),
+    (Config(sync=[SyncPair("s", "/s", "/my-files/S", trash_days=36501)]), "NAS-Papierkorb"),
 ])
 def test_invalid_jobs_are_rejected(cfg, text):
     with pytest.raises(ValueError, match=text):
         config.validate(cfg)
+
+
+def test_sync_without_trash_setting_keeps_thirty_days():
+    """So sieht eine Konfiguration aus der Zeit vor der Einstellung aus."""
+    config.save(Config(sync=[SyncPair("s", "/s", "/my-files/S", id="1")]))
+    path = config.config_path()
+    path.write_text(path.read_text().replace("trash_days = 30\n", ""))
+    assert "trash_days" not in path.read_text() and config.load().sync[0].trash_days == 30
 
 
 def test_only_keeps_one_job():

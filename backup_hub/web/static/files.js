@@ -111,7 +111,8 @@ export function filesView(main, { rest }) {
     const show = (text) => { problem.textContent = text; problem.hidden = false; };
     // 2026-12-23_03-00-00 ist Ortszeit des NAS
     const moment = (stamp) => when(`${stamp.slice(0, 10)}T${stamp.slice(11).replaceAll("-", ":")}`);
-    list.replaceChildren(h("p", { class: "soft" }, "Hierhin verschiebt der Sync, was in der Cloud gelöscht wurde. Nach 30 Tagen räumt er es weg."),
+    list.replaceChildren(h("p", { class: "soft" }, `Hierhin verschiebt der Sync, was in der Cloud gelöscht wurde. ${job.trash_days
+      ? `Nach ${count(job.trash_days, "Tag", "Tagen")} räumt er es weg.` : "Er räumt es nicht weg."} Das änderst du beim Job unter „Bearbeiten“.`),
       ...(message ? [h("p", { class: "note sync break", role: "status" }, message)] : []), problem,
       files.length ? h("ul", { class: "rows" }, files.map((file) => h("li", { class: "spread entry" },
         h("span", { class: "break name" }, file.relpath, h("span", { class: "soft small line" }, `Gelöscht ${moment(file.stamp)}, ${size(file.size)}`)),

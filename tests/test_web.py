@@ -186,6 +186,10 @@ def test_job_lifecycle_over_http(web, nas, remote):
     ({"name": None}, "Angabe"), ({"kind": "umzug"}, "Art"), ({"local_path": "/etc"}, "liegen"),
     ({"local_path": "FEHLT"}, "gibt es nicht"), ({"remote_path": "../x"}, "Cloud-Ordner"),
     ({"remote_path": "a//b"}, "Cloud-Ordner"), ({"kind": "sync", "remote_path": "x"}, "/my-files/"),
+    ({"kind": "sync", "remote_path": "/my-files/x", "trash_days": -1}, "NAS-Papierkorb"),
+    ({"kind": "sync", "remote_path": "/my-files/x", "trash_days": 99999}, "NAS-Papierkorb"),
+    ({"kind": "sync", "remote_path": "/my-files/x", "trash_days": "7"}, "Angabe"),
+    ({"kind": "sync", "remote_path": "/my-files/x", "trash_days": 1.5}, "Angabe"),
 ])
 def test_invalid_job_returns_german_reason(web, nas, change, text):
     if change.get("local_path") == "FEHLT":
@@ -193,6 +197,17 @@ def test_invalid_job_returns_german_reason(web, nas, change, text):
     status, answer = web("POST", "/api/jobs", job(nas, **change))
     assert status == 400 and text in answer["error"]
     assert config.load().jobs == []
+
+
+def test_trash_days_of_a_sync(web, nas):
+    sync = job(nas, kind="sync", remote_path="/my-files/Doku")
+    status, created = web("POST", "/api/jobs", sync)
+    assert status == 200 and created["trash_days"] == 30  # ohne Angabe
+    path = f"/api/jobs/{created['id']}"
+    assert web("PUT", path, sync | {"trash_days": 7})[1]["trash_days"] == 7
+    assert web("PUT", path, sync | {"name": "Papiere"})[1]["trash_days"] == 7  # eine Seite von vor dem Update kennt das Feld nicht
+    assert web("PUT", path, sync | {"trash_days": 0})[1]["trash_days"] == 0
+    assert config.load().sync[0].trash_days == 0
 
 
 def test_hand_made_mount_setting_survives_edit(web, nas):
