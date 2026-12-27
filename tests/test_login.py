@@ -10,8 +10,10 @@ from pathlib import Path
 import pytest
 
 from backup_hub import login as login_module
+from backup_hub.cloud import CloudError
 from backup_hub.filen import AUTH_FILE, FilenClient
 from backup_hub.login import Connection, FilenLogin, ProtonLogin
+from backup_hub.proton import ProtonClient
 from tests.conftest import FILEN_ACCOUNT
 
 
@@ -298,3 +300,97 @@ def test_filen_login_without_cli_is_explained(filen_login, monkeypatch, tmp_path
     monkeypatch.setenv("FILEN_CLI", str(tmp_path / "fehlt"))
     assert "nicht ausführbar" in finished(filen_login, EMAIL, PASSWORD)["message"]
     assert not list((tmp_path / "filen").iterdir())
+
+
+# --- Abmelden
+
+@pytest.fixture
+def session_files(tmp_path, monkeypatch):
+    """So liegt die Anmeldung der Proton-CLI im Container: als Datei, daneben ihr Zwischenspeicher."""
+    monkeypatch.setenv("PROTON_DRIVE_CREDENTIALS_STORE", "unsafe_file")
+    folder = tmp_path / "proton"
+    folder.mkdir()
+    for name in ("auth-session.json", "cache-crypto.sqlite", "cache-entities.sqlite", "cache-entities.sqlite-wal", "clientUid.json"):
+        (folder / name).write_text("geheim")
+    return folder
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_proton_sign_out_removes_the_session(remote, session_files, fails):
+    """Ohne Netz bricht die CLI beim Abmelden ab und lässt die Anmeldung liegen."""
+    remote.patch(logout_fails=fails)
+    ProtonLogin().sign_out()
+    assert [p.name for p in session_files.iterdir()] == ["clientUid.json"]
+
+
+def test_proton_sign_out_works_without_the_cli(session_files, monkeypatch, tmp_path):
+    monkeypatch.delenv("PROTON_DRIVE_CLI")
+    monkeypatch.setenv("PATH", str(tmp_path / "leer"))
+    ProtonLogin().sign_out()
+    assert not (session_files / "auth-session.json").exists()
+
+
+@pytest.mark.parametrize("variables, folder", [
+    ({}, "home/.local/share/proton-drive-cli"), ({"XDG_DATA_HOME": "daten"}, "daten/proton-drive-cli")])
+def test_proton_session_is_found_where_the_cli_keeps_it(remote, tmp_path, monkeypatch, variables, folder):
+    monkeypatch.setenv("PROTON_DRIVE_CREDENTIALS_STORE", "unsafe_file")
+    monkeypatch.delenv("PROTON_DRIVE_CACHE_DIR")
+    for name in ("XDG_DATA_HOME", "XDG_CACHE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for name, value in variables.items():
+        monkeypatch.setenv(name, str(tmp_path / value))
+    remote.patch(logout_fails=True)
+    session, cache = tmp_path / folder / "auth-session.json", tmp_path / "home/.cache/proton-drive-cli/cache-crypto.sqlite"
+    for path in (session, cache):
+        path.parent.mkdir(parents=True)
+        path.write_text("geheim")
+    ProtonLogin().sign_out()
+    assert not session.exists() and not cache.exists()
+
+
+def test_proton_sign_out_with_keyring_needs_the_cli(remote):
+    """Liegt die Anmeldung im Schlüsselbund, kommt nur die CLI heran. Scheitert sie, darf nichts nach Erfolg aussehen."""
+    ProtonLogin().sign_out()
+    with ProtonClient() as client:
+        assert client.check_session() is False
+    remote.patch(logged_in=True, logout_fails=True)
+    with pytest.raises(CloudError) as caught:
+        ProtonLogin().sign_out()
+    assert "Abmelden" in str(caught.value) and "ENOTFOUND" not in str(caught.value)
+
+
+def test_session_that_cannot_be_deleted_is_reported(remote, session_files):
+    remote.patch(logout_fails=True)
+    session_files.chmod(0o500)
+    try:
+        with pytest.raises(CloudError, match="löschen"):
+            ProtonLogin().sign_out()
+    finally:
+        session_files.chmod(0o700)
+
+
+def test_filen_sign_out_removes_everything_secret(filen_cloud, tmp_path):
+    folder = tmp_path / "filen"
+    (folder / ".neu-rest").mkdir()
+    (folder / ".neu-rest" / AUTH_FILE).write_text("mit Passwort")
+    FilenLogin().sign_out()
+    assert list(folder.iterdir()) == []
+    with FilenClient() as client:
+        assert client.check_session() is False
+    FilenLogin().sign_out()  # ein zweites Mal schadet nicht
+
+
+def test_filen_sign_out_never_touches_a_foreign_login(monkeypatch):
+    monkeypatch.delenv("FILEN_CLI_DATA_DIR")
+    with pytest.raises(CloudError, match="filen logout"):
+        FilenLogin().sign_out()
+
+
+def test_sign_out_stops_a_waiting_login(login, remote):
+    remote.patch(approve=None)
+    started(login)
+    process = login._process
+    login.sign_out()
+    assert process.poll() is not None
+    assert login.state() == {"state": "idle", "url": None, "message": ""}

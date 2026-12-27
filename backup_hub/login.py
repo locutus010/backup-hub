@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from backup_hub import clis
 from backup_hub.cloud import CLOUDS, CliMissing, CloudError
 from backup_hub.filen import AUTH_FILE, data_dir
+from backup_hub.proton import forget_login
 from backup_hub.providers import open_client
 
 TIMEOUT = 15 * 60
@@ -78,6 +79,20 @@ class _Login:
         if process:
             process.terminate()
 
+    def sign_out(self) -> None:
+        """Löscht die gespeicherte Anmeldung. Eine gerade laufende endet vorher, sonst schriebe sie danach eine neue."""
+        process = self._process
+        self.cancel()
+        if process:
+            try:
+                process.wait(10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        self._forget()
+
+    def _forget(self) -> None:
+        raise NotImplementedError
+
 
 def _time_limit(process: subprocess.Popen, seconds: float) -> tuple[threading.Timer, threading.Event]:
     expired = threading.Event()
@@ -102,6 +117,9 @@ class ProtonLogin(_Login):
             process = self._launch("proton", ["auth", "login"], stdin=subprocess.DEVNULL, text=True)
         if process:
             threading.Thread(target=self._follow, args=(process,), daemon=True).start()
+
+    def _forget(self) -> None:
+        forget_login()
 
     def _follow(self, process: subprocess.Popen) -> None:
         timer, expired = _time_limit(process, TIMEOUT)
@@ -174,6 +192,18 @@ class FilenLogin(_Login):
             threading.Thread(target=self._follow, args=(process, draft, folder, bool(code)), daemon=True).start()
         else:
             shutil.rmtree(draft, ignore_errors=True)
+
+    def _forget(self) -> None:
+        """Die CLI löscht diese Datei bei „filen logout" nicht. In Zwischenordnern kann sogar das Passwort stehen."""
+        folder = data_dir()
+        if not folder:
+            raise CloudError("Diese Anmeldung gehört der Filen-CLI dieses Rechners. Melde dich im Terminal mit „filen logout“ ab.")
+        try:
+            (folder / AUTH_FILE).unlink(missing_ok=True)
+            for leftover in folder.glob(f"{DRAFT}*"):
+                shutil.rmtree(leftover, ignore_errors=True)
+        except OSError as exc:
+            raise CloudError(f"Die Anmeldung bei Filen ließ sich nicht löschen: {exc.strerror}")
 
     def _follow(self, process: subprocess.Popen, draft: Path, folder: Path, with_code: bool) -> None:
         timer, expired = _time_limit(process, FILEN_TIMEOUT)

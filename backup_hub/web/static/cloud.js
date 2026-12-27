@@ -76,6 +76,50 @@ function versions(id, cloud, reload) {
       }, show))];
 }
 
+// Was nach dem Abmelden noch gilt: Keine der beiden CLIs meldet die Sitzung beim Anbieter ab.
+const COPIES = {
+  proton: "Beim Anbieter bleibt die Sitzung bestehen. Beende sie zusätzlich in deinem Proton-Konto, wenn jemand eine Kopie des Config-Ordners haben könnte.",
+  filen: "Könnte jemand eine Kopie des Config-Ordners haben, ändere zusätzlich dein Passwort bei Filen.",
+};
+
+// Abmelden mit Rückfrage. open() zeigt sie, el sitzt unter dem Kopf des Anbieters.
+function signOut(id, refresh) {
+  const button = h("button", { type: "button", hidden: true }, `Von ${NAMES[id]} abmelden …`);
+  const result = h("p", { role: "status", tabindex: "-1", hidden: true });
+  const tell = (text, look) => {
+    ask.hidden = true;
+    result.textContent = text;
+    result.className = `note break ${look}`;
+    result.hidden = false;
+    result.focus();  // der Knopf, der bis eben den Fokus hatte, ist verschwunden
+  };
+  const close = () => { ask.hidden = true; button.focus(); };
+  const ask = h("div", { class: "note warn", hidden: true },
+    h("p", {}, `Backup Hub löscht die Anmeldedaten von ${NAMES[id]}. Deine Dateien, Jobs und alten Versionen bleiben. `
+      + `Jobs mit ${NAMES[id]} laufen erst wieder, wenn du dich neu anmeldest.`),
+    h("p", { class: "small" }, COPIES[id]), h("p", {}),
+    h("div", { class: "actions" },
+      action("Abmelden und Anmeldedaten löschen", async () => {
+        await api("POST", `/api/clouds/${id}/logout`);
+        tell("Abgemeldet, die Anmeldedaten sind gelöscht.", "backup");
+        await refresh();
+      }, (text) => tell(text, "error"), { class: "danger" }),
+      h("button", { type: "button", onclick: close }, "Angemeldet bleiben")));
+  button.addEventListener("click", () => {
+    result.hidden = true;
+    ask.hidden = false;
+    ask.querySelector("button:last-child").focus();
+  });
+  return {
+    button, el: h("div", {}, ask, result),
+    update(connected, offline) {
+      button.hidden = !(connected || offline);
+      if (button.hidden) ask.hidden = true;
+      if (connected && result.classList.contains("backup")) result.hidden = true;  // inzwischen wieder angemeldet
+    },
+  };
+}
+
 // Bereich eines Anbieters in den Einstellungen.
 export function cloudPanel(id, label, refresh) {
   const state = h("p", { class: "soft", role: "status" }, "Wird geprüft …");
@@ -89,7 +133,9 @@ export function cloudPanel(id, label, refresh) {
     save, saved);
   const program = h("div");
   const more = h("div", { class: "parts", hidden: true }, folders, h("section", {}, h("h3", {}, cli(id)), program));
-  const el = h("section", { class: "panel" }, h("h2", {}, label), state, h("p", {}), slot, more);
+  const leave = signOut(id, refresh);
+  const el = h("section", { class: "panel" }, h("div", { class: "spread" }, h("div", {}, h("h2", {}, label), state), leave.button),
+    leave.el, h("p", {}), slot, more);
 
   let box = null;
   let known = "";
@@ -132,6 +178,7 @@ export function cloudPanel(id, label, refresh) {
   return {
     el,
     update({ connected, message, cli: ready }) {
+      leave.update(connected === true, connected === null && Boolean(message));
       state.textContent = connected ? "Verbunden." : !ready ? "Noch nicht eingerichtet." : message || "Wird geprüft …";
       const key = JSON.stringify([connected, ready]);
       if (key === known || (connected === null && message)) return;  // offline: Angefangenes stehen lassen

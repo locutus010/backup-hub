@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ from backup_hub import clis
 from backup_hub.cloud import CLOUDS, AuthError, Cloud, CloudError, Node, NotFoundError, UnsupportedNameError
 
 QUERY_TIMEOUT = 300
+LOGOUT_TIMEOUT = 30
 TRANSFER_TIMEOUT = 24 * 3600
 NODE_BATCH = 50
 BUSY_TRIES = 4
@@ -38,6 +40,33 @@ def _error(text: str) -> CloudError:
     if "node not found" in low:
         return NotFoundError(text)
     return CloudError(text)
+
+
+def _login_files() -> list[Path]:
+    """Anmeldung und Zwischenspeicher der CLI, soweit sie als Dateien vorliegen (im Container immer)."""
+    if os.environ.get("PROTON_DRIVE_CREDENTIALS_STORE", "").lower() != "unsafe_file":
+        return []
+    own = os.environ.get("PROTON_DRIVE_CACHE_DIR")
+    data, cache = [Path(own) if own else Path(os.environ.get(name) or Path.home() / usual) / "proton-drive-cli"
+                   for name, usual in (("XDG_DATA_HOME", ".local/share"), ("XDG_CACHE_HOME", ".cache"))]
+    return [path for path in (data / "auth-session.json", *cache.glob("cache-*.sqlite*")) if path.exists()]
+
+
+def forget_login() -> None:
+    """Meldet die CLI ab. Ohne Netz bricht „auth logout" ab und lässt die Anmeldung liegen, deshalb wird nachgeräumt."""
+    try:
+        done = subprocess.run([clis.binary("proton"), "auth", "logout"], capture_output=True, stdin=subprocess.DEVNULL,
+                              timeout=LOGOUT_TIMEOUT).returncode == 0
+    except (CloudError, OSError, subprocess.TimeoutExpired):
+        done = False
+    left = _login_files()
+    if not done and not left:
+        raise CloudError("Abmelden bei Proton gescheitert, die Anmeldung besteht noch. Versuche es später noch einmal.")
+    try:
+        for path in left:
+            path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise CloudError(f"Die Anmeldung bei Proton ließ sich nicht löschen: {exc.strerror}")
 
 
 class ProtonClient(Cloud):

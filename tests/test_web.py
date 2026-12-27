@@ -336,6 +336,29 @@ def test_proton_login_over_http(web, remote):
     wait(lambda: web("GET", "/api/clouds")[1]["proton"]["connection"]["connected"])
 
 
+@pytest.mark.parametrize("cloud", ["proton", "filen"])
+def test_logout_over_http(web, remote, filen_cloud, tmp_path, cloud):
+    connected = lambda: web("GET", "/api/clouds")[1][cloud]["connection"]["connected"]
+    wait(connected)
+    assert web("POST", f"/api/clouds/{cloud}/logout") == (200, {})
+    wait(lambda: connected() is False)  # gleich neu geprüft
+    assert web("GET", "/api/status")[0] == 200  # in der Oberfläche bleibt man angemeldet
+    assert (tmp_path / "filen" / ".filen-cli-auth-config").exists() is (cloud == "proton")
+
+
+def test_logout_waits_for_running_jobs(web, filen_cloud, tmp_path, monkeypatch):
+    monkeypatch.setattr(web.service, "uses", lambda cloud: cloud == "filen")
+    status, answer = web("POST", "/api/clouds/filen/logout")
+    assert status == 409 and "läuft ein Job" in answer["error"]
+    assert (tmp_path / "filen" / ".filen-cli-auth-config").exists()
+
+
+def test_failed_logout_is_explained(web, remote):
+    remote.patch(logout_fails=True)
+    status, answer = web("POST", "/api/clouds/proton/logout")
+    assert status == 502 and "Abmelden" in answer["error"]
+
+
 def test_sync_job_and_approval(web, nas, remote):
     for i in range(12):
         (nas / f"doku/f{i}").write_text(str(i))
@@ -492,7 +515,7 @@ def test_broken_config_is_explained_everywhere(saved):
 # --- Beide Clouds
 
 NEW = [("GET", "/api/clouds"), *(("POST", f"/api/clouds/filen/{end}") for end in
-                                 ("cli", "cli/latest", "cli/rollback", "login", "cancel")),
+                                 ("cli", "cli/latest", "cli/rollback", "login", "cancel", "logout")),
        ("PUT", "/api/clouds/filen/settings")]
 
 

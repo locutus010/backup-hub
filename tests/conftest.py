@@ -59,6 +59,9 @@ def isolated_env(tmp_path, monkeypatch):
         monkeypatch.setenv(f"BACKUP_HUB_{name}_DIR", str(tmp_path / name.lower()))
     monkeypatch.delenv("BACKUP_HUB_NAS_ROOT", raising=False)
     monkeypatch.setenv("PROTON_DRIVE_CLI", FAKE)
+    # Abmelden löscht Dateien der CLI: nie die der echten Anmeldung dieses Rechners.
+    monkeypatch.delenv("PROTON_DRIVE_CREDENTIALS_STORE", raising=False)
+    monkeypatch.setenv("PROTON_DRIVE_CACHE_DIR", str(tmp_path / "proton"))
     # Ohne diese Zeilen fände die Suche die echte, angemeldete CLI dieses Rechners.
     monkeypatch.setenv("FILEN_CLI", FAKE_FILEN)
     monkeypatch.setenv("FILEN_CLI_DATA_DIR", str(tmp_path / "filen"))

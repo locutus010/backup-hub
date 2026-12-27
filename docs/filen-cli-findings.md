@@ -70,4 +70,6 @@ Offen: die Anmeldung mit E-Mail, Passwort und 2FA samt der bereinigten Anmeldeda
 (`sdk/dist/node/index.js`, `login()`). Gelesen werden beide Felder nur beim Anmelden; `isLoggedIn()` und `checkAPIKeyValidity()` brauchen
 API-Schlüssel, Hauptschlüssel und Schlüsselpaar. Backup Hub entfernt sie deshalb vor dem Speichern (`login._without_password`). Das ist aus
 dem Quelltext belegt, am echten Konto noch nicht erprobt. Auch ohne Passwort gibt die Datei vollen Zugriff auf alle Dateien.
+`filen logout` löscht diese Datei nicht, es nennt sie nur (Quelltext `auth.ts`); `FilenLogin._forget` löscht sie. Der API-Schlüssel gilt bei Filen
+weiter. Eine Passwortänderung liefert einen neuen (`newAPIKey` im SDK), der alte dürfte damit ungültig sein, erprobt ist das nicht.
 Bei einem falschen 2FA-Code aus `FILEN_2FA_CODE` meldet die CLI keinen Fehler, sie fragt nach einem neuen.

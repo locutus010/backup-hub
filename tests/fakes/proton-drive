@@ -10,7 +10,8 @@
  "broken": [], "no_sha1": [], "refuse": [],   # Pfade: list scheitert / keine Prüfsumme / trash lehnt ab
  "refuse_copy": [],                           # Pfade: copy lehnt ab
  "raw_nodes": {"/my-files": [{...}]},         # zusätzliche Knoten in einer Liste
- "approve": true, "login_url": "https://…"}   # Ausgang von auth login; ohne approve wartet es
+ "approve": true, "login_url": "https://…",   # Ausgang von auth login; ohne approve wartet es
+ "logout_fails": false}                       # auth logout scheitert, wie beim Original ohne Netz
 
 Bewusst streng wie das Original: Zielordner müssen existieren, ein Upload ohne
 Konfliktstrategie und ein Verschieben auf einen belegten Namen schlagen fehl.
@@ -58,6 +59,11 @@ def login():
 def main():
     if sys.argv[1:] == ["auth", "login"]:
         return login()
+    if sys.argv[1:] == ["auth", "logout"]:
+        state = json.loads(STATE.read_text())
+        if state.get("logout_fails"):
+            die("TypeError: getaddrinfo ENOTFOUND drive-api.proton.me")
+        return write(state | {"logged_in": False})
     lock = open(STATE.with_suffix(".lock"), "w")  # Tests rufen auch gleichzeitig auf
     fcntl.flock(lock, fcntl.LOCK_EX)
     state = json.loads(STATE.read_text())

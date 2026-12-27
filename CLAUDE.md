@@ -113,6 +113,8 @@ nur nach nachweislich gelungener Aktion geschrieben, denn aus ihm folgen später
 - **Geladene CLIs werden erst nach Prüfsumme und Probestart aktiv.** Eine neueste Version wird nur so geladen, wie sie angezeigt wurde.
 - **Zugangsdaten von Filen** gehen nur über die Umgebung des Prozesses an die CLI, nie in Argumente, Logs oder Meldungen. Rohausgabe der
   CLI wird nie weitergegeben, sie enthält die Mailadresse.
+- **Abmelden heißt gelöscht.** Beide CLIs lassen beim Abmelden Anmeldedaten liegen (Proton ohne Netz, Filen immer), deshalb löscht Backup Hub
+  selbst und meldet nur dann Erfolg. Tests dürfen dabei nie an die echte Anmeldung dieses Rechners geraten (`tests/conftest.py`).
 - **Tests brauchen nie ein echtes Konto und kein Internet.** Die CLIs werden durch die ausführbaren Fake-Skripte
   `tests/fakes/proton-drive` und `tests/fakes/filen` ersetzt (Remote-Zustand als JSON in `$FAKE_REMOTE` und `$FAKE_FILEN`).
 - **Alle Pfade sind per Env übersteuerbar**, damit Tests isoliert bleiben:

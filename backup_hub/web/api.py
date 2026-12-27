@@ -400,7 +400,7 @@ def change_settings(r: Request):
     return {}
 
 
-def _cli_is_free(r: Request) -> str:
+def _idle_cloud(r: Request) -> str:
     cloud = r.params["cloud"]
     if r.app.service.uses(cloud):
         raise ApiError(409, f"Gerade läuft ein Job mit {CLOUDS[cloud].short}. Warte, bis er fertig ist.")
@@ -409,7 +409,7 @@ def _cli_is_free(r: Request) -> str:
 
 @route("POST", "/api/clouds/<cloud>/cli")
 def load_cli(r: Request):
-    cloud, wanted = _cli_is_free(r), r.text("version")
+    cloud, wanted = _idle_cloud(r), r.text("version")
     if wanted == "tested":
         release = clis.tested(cloud)
     elif wanted == "latest":
@@ -433,7 +433,7 @@ def latest_cli(r: Request):
 
 @route("POST", "/api/clouds/<cloud>/cli/rollback")
 def previous_cli(r: Request):
-    cloud = _cli_is_free(r)
+    cloud = _idle_cloud(r)
     try:
         clis.rollback(cloud)
     except CloudError as exc:
@@ -463,4 +463,16 @@ def cloud_login(r: Request):
 @route("POST", "/api/clouds/<cloud>/cancel")
 def cancel_login(r: Request):
     r.app.logins[r.params["cloud"]].cancel()
+    return {}
+
+
+@route("POST", "/api/clouds/<cloud>/logout")
+def cloud_logout(r: Request):
+    cloud = _idle_cloud(r)
+    try:
+        r.app.logins[cloud].sign_out()
+    except CloudError as exc:
+        raise ApiError(502, str(exc))
+    finally:
+        r.app.connections[cloud].restart()
     return {}

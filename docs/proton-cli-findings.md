@@ -59,6 +59,11 @@ NAS-Shares: Zusammenführen, Änderungen, Löschungen, Konflikte in beide Richtu
 - **`PROTON_DRIVE_CREDENTIALS_STORE`** kennt `keychain`, `unsafe_file`, `pass`. Ohne Schlüsselbund geht nur `unsafe_file`.
   Eine vollständige Anmeldung damit ist noch nicht getestet.
 - **Schreibgeschütztes System, fremder Benutzer (99:100), leeres `HOME`:** Die CLI legt ihre Ordner selbst an und gibt den Link aus.
+- **Ablage mit `unsafe_file`:** `auth-session.json` in `$XDG_DATA_HOME` oder `~/.local/share`, Zwischenspeicher `cache-*.sqlite` in
+  `$XDG_CACHE_HOME` oder `~/.cache`, je im Ordner `proton-drive-cli`. `PROTON_DRIVE_CACHE_DIR` ersetzt beides.
+- **`auth logout`** löscht nur diese Dateien, die Sitzung bei Proton bleibt bestehen (Programmtext der CLI 0.9.0). Mit gespeicherter
+  Sitzung und **ohne Netz bricht es mit Exit 1 ab und lässt die Anmeldung liegen** (erprobt am 2026-12-27 mit erfundener Sitzung in einem
+  abgeschotteten Ordner). `proton.forget_login` löscht deshalb selbst nach.
 - **Alte Revisionen** kann die CLI weder auflisten noch laden. Deshalb legt Backup Hub eigene Kopien an.
 - **`filesystem copy -j`** kopiert mehrere Dateien in der Cloud; Prüfsumme und Änderungszeit bleiben. Belegter Name:
   `ok: false` im JSON bei Exit 0. Fehlende Quelle: Exit 1.

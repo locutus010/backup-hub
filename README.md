@@ -142,6 +142,9 @@ docker exec -it backup-hub backup-hub password
 - **Die Anmeldungen liegen unverschlüsselt im Config-Ordner.** Wer ihn lesen kann, kommt an alles in deiner Cloud. Gib ihn
   nicht als Netzwerkfreigabe frei und nimm ihn in kein unverschlüsseltes Backup auf. Dein Filen-Passwort selbst wird nicht
   gespeichert, wohl aber der Schlüssel zu deinen Dateien.
+- **Abmelden:** Unter *Einstellungen* meldest du dich von Proton oder Filen ab. Backup Hub löscht dann die Anmeldedaten auf dem
+  NAS, auch ohne Internet. Dateien, Jobs und alte Versionen bleiben. Beim Anbieter selbst ändert sich nichts: Könnte jemand eine
+  Kopie des Config-Ordners haben, beende die Sitzung zusätzlich in deinem Proton-Konto oder ändere dein Filen-Passwort.
 - **Nur fürs Heimnetz.** Die Oberfläche spricht HTTP ohne Verschlüsselung. Leite den Port nicht ins Internet weiter; von
   unterwegs geht es über ein VPN oder einen Reverse-Proxy mit HTTPS.
 
