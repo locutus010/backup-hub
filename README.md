@@ -205,7 +205,7 @@ Dateien dort als normale Ordner ab, lesbar an jedem Rechner.
 **So arbeitet es:**
 
 - **Start:** „Bei jedem Anschließen", nach Zeitplan oder von Hand. Fehlt die Platte zum Termin, wartet der Job und startet, sobald sie da
-  ist. Bemerkt wird sie innerhalb einer halben Minute.
+  ist. Bemerkt wird sie innerhalb weniger Sekunden.
 - **Aushängen** machst du in Unraid. Links in der Leiste steht, ob die Platte gerade benutzt wird.
 - **Auf der Platte** liegt der aktuelle Stand unter `backup-hub/aktuell`, frühere Fassungen unter `backup-hub/alte-versionen`. Abgelaufene
   Fassungen werden endgültig gelöscht, einen Papierkorb gibt es dort nicht.

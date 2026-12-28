@@ -504,6 +504,27 @@ def test_job_starts_whenever_the_disk_is_plugged_in(disk_env):
         assert env.names() == ["p"] * times
 
 
+def test_quick_replugging_between_two_looks_of_the_planner_counts(disk_env):
+    """Die Oberfläche hat gesehen, dass die Platte weg war, der Planer nicht."""
+    env = disk_env
+    env.disk_job("connect")
+    env.slot.unplug("usb")
+    assert not env.job("p")["present"]
+    env.slot("usb")
+    env.tick(seconds=1)
+    assert env.names() == ["p"]
+    env.tick(minutes=1), env.tick(minutes=1)
+    assert env.names() == ["p"]
+
+
+def test_planner_looks_more_often_when_a_job_uses_a_disk(disk_env):
+    env = disk_env
+    env.service.tick()
+    assert env.service.pause() == env.service.tick_seconds
+    env.disk_job("connect")
+    assert env.service.pause() == env.service.tick_seconds / 6
+
+
 def test_restart_with_plugged_disk_starts_nothing(disk_env):
     env = disk_env
     env.disk_job("connect")
@@ -511,6 +532,23 @@ def test_restart_with_plugged_disk_starts_nothing(disk_env):
     env.service = Service(clock=env.clock, tick_seconds=3600)
     env.service.start()
     env.tick(minutes=5)
+    assert env.names() == []
+
+
+def test_disk_that_wakes_up_slowly_was_not_unplugged(disk_env, monkeypatch):
+    """Nach einem Neustart braucht eine schlafende Platte Sekunden bis zur ersten Antwort."""
+    env = disk_env
+    env.disk_job("connect")
+    env.service.stop(5)
+    gate, found = threading.Event(), disks.found
+    monkeypatch.setattr(disks, "found", lambda: (gate.wait(5), found())[1])
+    env.service = Service(clock=env.clock, tick_seconds=3600)
+    env.service._disks = disks.Watch(patience=0.01)
+    env.service.start()
+    assert not env.job("p")["present"]
+    gate.set()
+    wait(lambda: env.job("p")["present"])
+    env.tick(minutes=1)
     assert env.names() == []
 
 

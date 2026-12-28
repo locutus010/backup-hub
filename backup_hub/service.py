@@ -57,6 +57,8 @@ class Service:
         self._checks: dict[str, dict] = {}
         self._errors: dict[str, str] = {}
         self._disks = disks.Watch()
+        self._unplugged: set[str] = set()  # Platten, die seit dem letzten Planen einmal fehlten, egal wer es bemerkt hat
+        self._has_disk_jobs = False
         self._stopping = threading.Event()
         self._threads: list[threading.Thread] = []
 
@@ -110,11 +112,25 @@ class Service:
     # --- Zeitplan
 
     def _plan(self) -> None:
-        while not self._stopping.wait(self.tick_seconds):
+        while not self._stopping.wait(self.pause()):
             try:
                 self.tick()
             except Exception:
                 log.exception("Planer: unerwarteter Fehler")
+
+    def pause(self) -> float:
+        """Bis zum nächsten Planen. Eine Platte ist schnell ab- und wieder angesteckt, da lohnt öfteres Nachsehen."""
+        return self.tick_seconds / 6 if self._has_disk_jobs else self.tick_seconds
+
+    def _look(self, jobs: list[Job]) -> list[Disk]:
+        used = {job.disk for job in jobs if job.cloud == "disk"}
+        self._has_disk_jobs = bool(used)
+        ready = self._disks.ready  # vorher fragen: Vor der ersten Antwort heißt „nicht da“ nur „noch unbekannt“
+        seen = self._disks.look()
+        if ready:
+            with self._cond:
+                self._unplugged |= used - {disk.id for disk in seen}
+        return seen
 
     def tick(self) -> None:
         now = self.clock()
@@ -123,10 +139,11 @@ class Service:
         except ValueError as exc:
             log.error("%s", exc)
             return
-        seen = self._disks.look() if any(job.cloud == "disk" for job in cfg.jobs) else []
+        seen = self._look(cfg.jobs)
         with self._cond, closing(open_db()) as db:
             for job in cfg.jobs:
                 self._plan_job(db, job, now, _present(job, seen))
+            self._unplugged -= {disk.id for disk in seen}
             self._cond.notify_all()
 
     def _plan_job(self, db: Database, job: Job, now: datetime, present: bool) -> None:
@@ -134,9 +151,10 @@ class Service:
         if state is None or state.schedule != job.schedule:
             state = PlanState(job.schedule, _next(job, now), 0)
             db.put_plan_state(job.id, state)
+        if job.schedule == "connect" and job.disk in self._unplugged and not state.next_at:
+            state = replace(state, next_at=now.isoformat(timespec="seconds"), retries=0)
+            db.put_plan_state(job.id, state)
         if not present:
-            if job.schedule == "connect" and not state.next_at:
-                db.put_plan_state(job.id, replace(state, next_at=now.isoformat(timespec="seconds"), retries=0))
             return  # ein fälliger Job bleibt fällig, bis die Platte da ist
         if state.next_at and now >= datetime.fromisoformat(state.next_at):
             db.put_plan_state(job.id, replace(state, next_at=_next(job, now)))
@@ -323,7 +341,7 @@ class Service:
             cfg = load_config()
         except ValueError as exc:
             return {"config_error": str(exc), "jobs": [], "disks": {"mapped": False, "found": []}}
-        seen = self._disks.look()
+        seen = self._look(cfg.jobs)
         shown = {"mapped": disks.mapped(), "found": [{"id": d.id, "name": d.name, "free": d.free, "total": d.total} for d in seen]}
         with self._cond, closing(open_db()) as db:
             return {"config_error": None, "jobs": [self._job_status(db, job, _present(job, seen)) for job in cfg.jobs], "disks": shown}

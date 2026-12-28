@@ -135,6 +135,7 @@ class Watch:
     def __init__(self, patience: float = 1.0):
         self._patience, self._lock = patience, threading.Lock()
         self._seen: list[Disk] = []
+        self.ready = False  # hat die erste Suche schon geantwortet?
         self._done: threading.Event | None = None
 
     def look(self) -> list[Disk]:
@@ -150,6 +151,7 @@ class Watch:
     def _refresh(self, done: threading.Event) -> None:
         try:
             self._seen = found()
+            self.ready = True
         finally:
             with self._lock:
                 self._done = None
