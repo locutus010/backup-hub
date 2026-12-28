@@ -24,8 +24,9 @@ def test_next_after(schedule, moment, expected):
     assert next_after(parse(schedule), at(moment)) == at(expected)
 
 
-def test_manual_never_runs():
-    assert next_after(parse("manual"), at("2026-12-23 10:00")) is None
+@pytest.mark.parametrize("text", ["manual", "connect"])
+def test_these_have_no_fixed_time(text):
+    assert next_after(parse(text), at("2026-12-23 10:00")) is None
 
 
 @pytest.mark.parametrize("text", ["", "daily", "daily 24:00", "daily 3:0", "weekly 03:00", "weekly 7 02:00",
@@ -36,7 +37,7 @@ def test_parse_rejects(text):
 
 
 @pytest.mark.parametrize("text, words", [
-    ("manual", "Nur von Hand"), ("hourly", "Stündlich"),
+    ("connect", "Bei jedem Anschließen"), ("manual", "Nur von Hand"), ("hourly", "Stündlich"),
     ("daily 03:00", "Täglich um 03:00"), ("weekly 6 02:00", "Sonntags um 02:00"),
 ])
 def test_describe(text, words):

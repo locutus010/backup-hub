@@ -1,5 +1,5 @@
 // Dateien eines Jobs in der Cloud, ihre Versionen und der NAS-Papierkorb des Syncs.
-import { action, api, count, h, icon, options, size, upper, when } from "./ui.js";
+import { action, api, count, h, icon, onDisk, options, size, upper, when } from "./ui.js";
 
 const address = (job, path) => `#/dateien/${job}${path ? `/${encodeURIComponent(path)}` : ""}`;
 const TRASH = "?papierkorb";
@@ -66,7 +66,9 @@ export function filesView(main, { rest }) {
       path ? "Dieser Ordner ist leer." : "Hier ist noch nichts. Dateien erscheinen nach dem ersten Lauf."));
   };
 
-  const LABELS = { current: "Aktuell in der Cloud", changed: "Frühere Fassung", deleted: "Letzte Fassung vor dem Löschen" };
+  const LABELS = { current: "Aktueller Stand", changed: "Frühere Fassung", deleted: "Letzte Fassung vor dem Löschen" };
+
+  const from = () => (onDisk(job) ? "von der Platte" : "aus der Cloud");
 
   const showHistory = async (full, name) => {
     const mine = ++picked;
@@ -89,9 +91,9 @@ export function filesView(main, { rest }) {
         h("p", { class: "soft small" }, `${LABELS[version.kind]}, ${size(version.size)}`),
         h("div", { class: "actions" },
           h("a", { class: "button", href: `/api/jobs/${job.id}/download?${query}`, download: name,
-            onclick: () => tell("Die Datei wird aus der Cloud geholt, danach beginnt der Download. Bei großen Dateien dauert das.") }, "Herunterladen"),
+            onclick: () => tell(`Die Datei wird ${from()} geholt, danach beginnt der Download. Bei großen Dateien dauert das.`) }, "Herunterladen"),
           backup && action("Wiederherstellen", async () => {
-            tell("Wird aus der Cloud geholt …");
+            tell(`Wird ${from()} geholt …`);
             const answer = await api("POST", `/api/jobs/${job.id}/restore`, { path: full, version: version.id });
             tell(`Liegt jetzt auf dem NAS: ${job.local_path}/${answer.path}`);
           }, (text) => tell(text, "error"))));

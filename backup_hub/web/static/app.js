@@ -1,5 +1,5 @@
 // Rahmen: Anmeldung, Navigation, regelmäßiges Nachfragen.
-import { api, field, h, icon, Problem } from "./ui.js";
+import { api, field, h, icon, onDisk, Problem, size } from "./ui.js";
 import { filesView } from "./files.js";
 import { jobsView } from "./jobs.js";
 import { runsView } from "./runs.js";
@@ -68,16 +68,24 @@ function shell() {
   const offline = h("p", { class: "note error banner", role: "alert", hidden: true },
     "Backup Hub antwortet nicht. Ich versuche es weiter.");
   const links = Object.entries(VIEWS).map(([key, [name]]) => h("a", { href: `#/${key}` }, icon(ICONS[key]), h("span", {}, name)));
-  const clouds = h("ul", { class: "clouds", "aria-label": "Verbindungen" });
+  const clouds = h("ul", { class: "clouds", "aria-label": "Ziele" });
   app.className = "shell";
   app.replaceChildren(h("header", { class: "rail" },
     h("div", { class: "brand" }, h("img", { src: "/icon.svg", alt: "" }), "Backup Hub"),
     h("nav", { "aria-label": "Bereiche" }, links), clouds), h("div", { class: "page" }, offline, main));
-  const showClouds = (all) => clouds.replaceChildren(...Object.values(all).map((cloud) => {
+  const line = (name, label, text) => h("li", { class: name }, icon(name), h("span", { class: "break" }, label, h("span", { class: "line" }, text)));
+  // Alle Platten, auf die ein Job sichert, auch die gerade nicht angeschlossenen.
+  const showDisks = ({ jobs, disks }) => [...new Map(jobs.filter(onDisk).map((job) => [job.disk, job.disk_name]))].map(([id, name]) => {
+    const disk = disks.found.find((d) => d.id === id);
+    if (!disk) return line("idle", name, "Nicht angeschlossen");
+    if (jobs.some((job) => job.disk === id && job.state !== "idle")) return line("warn", disk.name, "Wird benutzt, nicht aushängen");
+    return line("ok", disk.name, `${size(disk.free)} frei, kann ausgehängt werden`);
+  });
+  const showTargets = (status) => clouds.replaceChildren(...Object.values(status.clouds).map((cloud) => {
     const [name, text] = cloud.connected ? ["ok", "Verbunden"] : cloud.connected === false ? ["bad", "Nicht verbunden"] : cloud.message ? ["warn", "Nicht erreichbar"] : ["idle", "Wird geprüft"];
-    return h("li", { class: name }, icon(name), h("span", {}, cloud.label, h("span", { class: "line" }, text)));
-  }));
-  return { main, offline, links, showClouds };
+    return line(name, cloud.label, text);
+  }), ...showDisks(status));
+  return { main, offline, links, showTargets };
 }
 
 async function start() {
@@ -104,9 +112,10 @@ async function start() {
         const status = await api("GET", "/api/status");
         if (mine !== session) return;
         parts.offline.hidden = true;
-        parts.showClouds(status.clouds);
+        parts.showTargets(status);
         view.update?.(status);
         if (Object.values(status.clouds).some((cloud) => cloud.connected === null && !cloud.message) || status.jobs.some((job) => job.state !== "idle")) wait = 2000;
+        else if (status.jobs.some(onDisk)) wait = 5000;  // eine Platte kommt und geht
       } catch (error) {
         if (mine !== session || error.status === 401) return;
         parts.offline.hidden = error.status !== 0;

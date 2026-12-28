@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from backup_hub import config, service
+from backup_hub import config, disks, service
 from backup_hub.config import Config, Source, SyncPair
 from backup_hub.db import AlreadyRunning, Database
 from backup_hub.engine import Progress, RunResult
@@ -450,3 +450,120 @@ def test_running_job_is_not_counted_yet(env):
         db.conn.execute("UPDATE runs SET started_at = '2026-12-23T03:00:00' WHERE id = ?", (run,))
         db.conn.commit()
     assert day(env, 23)["state"] == "none"
+
+
+# --- Platten
+
+def all_runs():
+    with closing(Database(config.state_dir() / "index.sqlite")) as db:
+        return db.last_runs()
+
+
+@pytest.fixture
+def disk_env(env, slot):
+    """Ein Job auf eine Platte, die gerade angeschlossen ist."""
+    slot("usb")
+    disk = disks.set_up("usb")
+    env.slot = slot
+
+    def job(schedule, **values):
+        env.save(sources=[Source("p", "/x", "p", schedule=schedule, id="p", cloud="disk", disk=disk.id, disk_name="usb", **values)])
+        env.tick()
+
+    env.disk_job = job
+    return env
+
+
+def test_missing_disk_keeps_the_job_waiting(disk_env):
+    env = disk_env
+    env.disk_job("daily 03:00")
+    env.slot.unplug("usb")
+    env.tick(days=1), env.tick(days=3)
+    assert env.names() == [] and all_runs() == []  # kein Fehlschlag im Verlauf
+    shown = env.job("p")
+    assert (shown["present"], shown["waiting"], shown["problem"]) == (False, True, None)
+    env.slot("usb")
+    env.tick(minutes=1)
+    assert env.names() == ["p"]  # einmal, nicht viermal
+    env.tick(minutes=1)
+    assert env.names() == ["p"] and env.job("p")["next_at"] == "2026-12-28T03:00:00"
+    assert (env.job("p")["present"], env.job("p")["waiting"]) == (True, False)
+
+
+def test_job_starts_whenever_the_disk_is_plugged_in(disk_env):
+    env = disk_env
+    env.disk_job("connect")
+    env.tick(days=1)
+    assert env.names() == []  # sie war beim Einrichten schon da
+    for times in (1, 2):
+        env.slot.unplug("usb")
+        env.tick(minutes=1)
+        assert env.job("p")["waiting"]
+        env.slot("usb")
+        env.tick(minutes=1), env.tick(days=1)
+        assert env.names() == ["p"] * times
+
+
+def test_restart_with_plugged_disk_starts_nothing(disk_env):
+    env = disk_env
+    env.disk_job("connect")
+    env.service.stop(5)
+    env.service = Service(clock=env.clock, tick_seconds=3600)
+    env.service.start()
+    env.tick(minutes=5)
+    assert env.names() == []
+
+
+def test_paused_disk_job_does_not_start(disk_env):
+    env = disk_env
+    env.disk_job("connect", paused=True)
+    env.slot.unplug("usb")
+    env.tick(minutes=1)
+    env.slot("usb")
+    env.tick(minutes=1)
+    assert env.names() == [] and not env.job("p")["waiting"]
+
+
+def test_pulled_disk_is_retried_after_reconnecting(disk_env):
+    env = disk_env
+    env.disk_job("connect")
+    env.runner.results["p"] = RunResult("failed", "getrennt")
+    env.slot.unplug("usb")
+    env.tick(minutes=1)
+    env.slot("usb")
+    env.tick(minutes=1)
+    env.slot.unplug("usb")
+    env.tick(hours=1), env.tick(hours=1)
+    assert env.names() == ["p"]
+    env.runner.results["p"] = RunResult()
+    env.slot("usb")
+    env.tick(minutes=1), env.tick(hours=5)
+    assert env.names() == ["p", "p"]
+
+
+def test_by_hand_without_disk_is_refused(disk_env):
+    env = disk_env
+    env.disk_job("manual")
+    env.slot.unplug("usb")
+    for call in (env.service.run_job, env.service.check_job):
+        with pytest.raises(Busy, match="„usb“ ist nicht angeschlossen"):
+            call("p")
+    env.slot("usb")
+    env.service.run_job("p")
+    env.idle()
+    assert env.names() == ["p"]
+
+
+def test_disk_of_a_job_is_fixed(disk_env):
+    env = disk_env
+    env.disk_job("manual")
+    with pytest.raises(ValueError, match="Platte"):
+        env.service.update_job(Source("p", "/x", "p", id="p", cloud="disk", disk="f" * 16, disk_name="andere"))
+
+
+def test_status_lists_disks(disk_env):
+    env = disk_env
+    env.slot("neu")
+    shown = env.service.status()["disks"]
+    assert shown["mapped"] is True
+    assert [(d["name"], bool(d["id"]), d["free"] > 0) for d in shown["found"]] == [("neu", False, True), ("usb", True, True)]

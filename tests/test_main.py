@@ -235,3 +235,15 @@ def test_login_command_asks_and_saves(filen_cloud, tmp_path, monkeypatch, capsys
     said = capsys.readouterr()
     assert ("verbunden" in said.out) if expected == 0 else ("Passwort stimmt nicht" in said.err)
     assert password not in said.out + said.err
+
+
+def test_backup_to_a_disk(source, slot, capsys):
+    from backup_hub import disks
+    slot("usb")
+    disk = disks.set_up("usb")
+    config.save(Config(sources=[Source("docs", str(source), "docs", require_mount=False, cloud="disk", disk=disk.id, disk_name="usb")]))
+    assert cli.main(["run"]) == 0
+    assert (slot.root / "usb/backup-hub/aktuell/docs/a.txt").read_text() == "hi"
+    slot.unplug("usb")
+    assert cli.main(["run"]) == 1
+    assert "nicht angeschlossen" in capsys.readouterr().err

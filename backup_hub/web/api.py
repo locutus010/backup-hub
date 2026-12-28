@@ -9,12 +9,12 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator
 
-from backup_hub import browse, clis, config
-from backup_hub.cloud import CLOUDS, AuthError, CliMissing, Cloud, CloudError, NotFoundError
+from backup_hub import browse, clis, config, disks
+from backup_hub.cloud import CLOUDS, ONLINE, AuthError, CliMissing, Cloud, CloudError, NotFoundError, TargetMissing, TargetProblem
 from backup_hub.config import Job, Source, SyncPair
 from backup_hub.diff import WORK_DIR
 from backup_hub.login import Connection, FilenLogin, ProtonLogin
-from backup_hub.providers import open_client
+from backup_hub.providers import client_for, open_client
 from backup_hub.service import Service, deletions, load_config, open_db, run_summary
 from backup_hub.web.auth import SESSION_SECONDS, Auth
 
@@ -154,6 +154,8 @@ def _job(r: Request, old: Job | None = None) -> Job:
     if old:
         values |= {"id": old.id, "require_mount": old.require_mount}
     if kind == "backup":
+        if values["cloud"] == "disk":
+            values |= _disk(r, old)
         job: Job = Source(**values, keep_days=r._typed("keep_days", int))
     elif kind == "sync":
         if "trash_days" in r.body:
@@ -167,6 +169,25 @@ def _job(r: Request, old: Job | None = None) -> Job:
             and _inside_nas(local) and not os.path.isdir(local):
         raise ApiError(400, f"Diesen NAS-Ordner gibt es nicht: {local}")
     return job
+
+
+def _disk(r: Request, old: Job | None) -> dict:
+    """Die Platte eines Jobs steht seit dem Anlegen fest. Dafür muss sie angeschlossen sein, später nicht mehr."""
+    if isinstance(old, Source) and r.body.get("disk") in (None, old.disk):
+        return {"disk": old.disk, "disk_name": old.disk_name}
+    if not r.body.get("disk"):
+        raise ApiError(400, "Bitte wähle eine Platte aus.")
+    try:
+        disk = disks.locate(r.text("disk"), "")
+    except TargetMissing:
+        raise ApiError(409, "Diese Platte ist gerade nicht angeschlossen.")
+    return {"disk": disk.id, "disk_name": disk.name}
+
+
+@route("POST", "/api/disks")
+def set_up_disk(r: Request):
+    disk = disks.set_up(r.text("name"))
+    return {"id": disk.id, "name": disk.name}
 
 
 def _shown(r: Request, job: Job) -> dict:
@@ -264,12 +285,14 @@ def downloads_folder() -> Path:
 
 
 @contextmanager
-def _client(cloud: str) -> Iterator[Cloud]:
-    """Zugang zur Cloud, dessen Fehler den richtigen Anbieter nennen."""
+def _client(cloud: str, job: Job | None = None) -> Iterator[Cloud]:
+    """Zugang zum Ziel, dessen Fehler den richtigen Anbieter nennen."""
     name = CLOUDS[cloud].short
     try:
-        with open_client(cloud) as client:
+        with client_for(job) if job else open_client(cloud) as client:
             yield client
+    except TargetProblem as exc:
+        raise ApiError(409, str(exc))
     except AuthError:
         raise ApiError(409, f"{name} ist nicht verbunden.")
     except CliMissing as exc:
@@ -283,7 +306,7 @@ def _client(cloud: str) -> Iterator[Cloud]:
 def _files(r: Request, action: Callable, *args):
     cfg = load_config()
     job = cfg.job(r.params["id"])
-    with closing(open_db()) as db, _client(job.cloud) as client:
+    with closing(open_db()) as db, _client(job.cloud, job) as client:
         return action(cfg, job, db, client, *args)
 
 
@@ -367,7 +390,7 @@ def nas_folders(r: Request):
 @route("GET", "/api/folders/cloud")
 def cloud_folders(r: Request):
     cloud = r.query.get("cloud")
-    if cloud not in CLOUDS:
+    if cloud not in ONLINE:
         raise ApiError(400, "Diese Cloud gibt es nicht.")
     top = CLOUDS[cloud].root or "/"
     path, below = r.query.get("path") or top, top.rstrip("/") + "/"
@@ -394,7 +417,7 @@ def clouds(r: Request):
                     "install": r.app.installers[cloud].state(), "connection": r.app.connections[cloud].state(),
                     "login": r.app.logins[cloud].state(), "remote_root": cfg.roots(cloud).backups,
                     "archive_root": cfg.roots(cloud).archive}
-            for cloud, info in CLOUDS.items()}
+            for cloud, info in ONLINE.items()}
 
 
 @route("PUT", "/api/clouds/<cloud>/settings")

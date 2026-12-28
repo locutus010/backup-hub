@@ -1,0 +1,5 @@
+# Ergänzt compose.yaml um die Zeile für Festplatten, nur für tests/smoke-image.sh.
+services:
+  backup-hub:
+    volumes:
+      - /mnt/disks:/offline:rslave

@@ -593,3 +593,23 @@ def test_filen_without_login_changes_nothing(fenv, tmp_path):
 def test_case_twins_do_not_matter_for_proton(env):
     (env.src / "A.txt").write_text("anderer Inhalt")
     assert env.run().new == 3
+
+
+def test_versions_are_listed_even_if_the_run_ends_while_archiving(fenv, monkeypatch):
+    """Eine Datei zieht um, eine andere scheitert, und dann ist die Cloud weg: Die umgezogene Fassung muss auffindbar bleiben."""
+    fenv.change("b.txt", "bleibt")
+    fenv.run()
+    fenv.change("a.txt", "neu a"), fenv.change("b.txt", "neu b")
+    archive_many = FilenClient.archive_many
+
+    def archive(self, items, folder):
+        first, *rest = items
+        assert items[first].endswith("/a.txt")
+        moved = archive_many(self, {uid: items[uid] for uid in rest}, folder)
+        monkeypatch.setattr(FilenClient, "check_session", lambda self: (_ for _ in ()).throw(CloudError("Netz weg")))
+        return moved | {first: "Fehler"}
+
+    monkeypatch.setattr(FilenClient, "archive_many", archive)
+    assert fenv.run(now=NOW + timedelta(days=1)).status == "failed"
+    [version] = fenv.db.versions(fenv.job, "b.txt")
+    assert fenv.remote.files[version.archive_path] == ["bleibt"]

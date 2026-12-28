@@ -127,6 +127,10 @@ export function size(bytes) {
 
 export const upper = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
+// Wohin ein Job sichert.
+export const onDisk = (job) => job.cloud === "disk";
+export const target = (job, clouds) => (onDisk(job) ? job.disk_name : clouds[job.cloud].label);
+
 // Cloud-Pfad, wie man ihn beim Anbieter sieht: ohne dessen festen Anfang.
 export const cloudPath = (cloud, path) => path.slice(path.startsWith(`${cloud.root}/`) ? cloud.root.length + 1 : 1);
 

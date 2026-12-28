@@ -1,9 +1,10 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 
-from backup_hub import engine
+from backup_hub import disks, engine
 
 FAKE = str(Path(__file__).parent / "fakes" / "proton-drive")
 FAKE_FILEN = str(Path(__file__).parent / "fakes" / "filen")
@@ -58,6 +59,7 @@ def isolated_env(tmp_path, monkeypatch):
     for name in ("CONFIG", "STATE"):
         monkeypatch.setenv(f"BACKUP_HUB_{name}_DIR", str(tmp_path / name.lower()))
     monkeypatch.delenv("BACKUP_HUB_NAS_ROOT", raising=False)
+    monkeypatch.delenv("BACKUP_HUB_DISK_ROOT", raising=False)
     monkeypatch.setenv("PROTON_DRIVE_CLI", FAKE)
     # Abmelden löscht Dateien der CLI: nie die der echten Anmeldung dieses Rechners.
     monkeypatch.delenv("PROTON_DRIVE_CREDENTIALS_STORE", raising=False)
@@ -67,6 +69,32 @@ def isolated_env(tmp_path, monkeypatch):
     monkeypatch.setenv("FILEN_CLI_DATA_DIR", str(tmp_path / "filen"))
     monkeypatch.setenv("FAKE_FILEN", str(tmp_path / "fehlt.json"))
     monkeypatch.setattr(engine, "RECONNECT", (0.0, 0.0, 0.0))
+
+
+@pytest.fixture
+def slot(tmp_path, monkeypatch):
+    """Steckplatz für Platten: slot("name") schließt eine an, slot.unplug("name") zieht sie ab, ihr Inhalt bleibt erhalten."""
+    root, away, mounted = tmp_path / "offline", tmp_path / "abgezogen", set()
+    root.mkdir(), away.mkdir()
+    monkeypatch.setenv("BACKUP_HUB_DISK_ROOT", str(root))
+    monkeypatch.setattr(disks, "is_mount", lambda path: Path(path) == root or Path(path).name in mounted)
+
+    def plug(name="platte"):
+        if (away / name).exists():
+            if (root / name).exists():
+                shutil.rmtree(root / name)
+            (away / name).rename(root / name)
+        (root / name).mkdir(exist_ok=True)
+        mounted.add(name)
+        return root / name
+
+    def unplug(name="platte"):
+        mounted.discard(name)
+        (root / name).rename(away / name)
+        (root / name).mkdir()  # so sieht der leere Einhängepunkt aus
+
+    plug.unplug, plug.root = unplug, root
+    return plug
 
 
 @pytest.fixture

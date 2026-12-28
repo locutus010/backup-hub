@@ -75,7 +75,7 @@ def list_folder(cfg: Config, job: Job, db: Database, client: Cloud, folder: str)
         nodes = _nodes(client, f"{_cloud_root(cfg, job)}/{folder}".rstrip("/"))
     except NotFoundError:
         if folder and not old:
-            raise Missing("Diesen Ordner gibt es in der Cloud nicht.")
+            raise Missing("Diesen Ordner gibt es dort nicht.")
         nodes = {}
     counts = Counter(v.relpath for v in old)
     entries = {}
@@ -126,7 +126,7 @@ def _find(client: Cloud, cloud_path: str) -> RemoteFile:
         node = None
     there = remote_file(name, node) if node else None
     if not there:
-        raise Missing("Diese Datei gibt es in der Cloud nicht mehr.")
+        raise Missing("Diese Datei gibt es dort nicht mehr.")
     return there
 
 

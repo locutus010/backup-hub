@@ -700,3 +700,62 @@ def test_status_names_both_clouds(web, remote, filen_cloud):
     assert web("GET", "/api/status")[1]["clouds"] == {
         "proton": {"label": "Proton Drive", "connected": True, "message": "", "cli": True},
         "filen": {"label": "Filen", "connected": True, "message": "", "cli": True}}
+
+
+# --- Platten
+
+def disk_job(nas, disk, **values):
+    return job(nas, name="Offline", cloud="disk", disk=disk) | values
+
+
+def test_disk_job_over_http(web, nas, slot):
+    slot("usb")
+    [new] = web("GET", "/api/status")[1]["disks"]["found"]
+    assert (new["name"], new["id"]) == ("usb", "")
+    status, disk = web("POST", "/api/disks", {"name": "usb"})
+    assert status == 200 and disk == {"id": disk["id"], "name": "usb"} and len(disk["id"]) == 16
+    status, created = web("POST", "/api/jobs", disk_job(nas, disk["id"], schedule="connect"))
+    assert status == 200 and (created["disk_name"], created["schedule_text"], created["present"]) == ("usb", "Bei jedem Anschließen", True)
+    path = f"/api/jobs/{created['id']}"
+    assert web("POST", f"{path}/check")[0] == 200
+    idle(web)
+    assert web("GET", "/api/status")[1]["jobs"][0]["check"]["planned"] == [["kopieren", "a.txt"]]
+    assert web("POST", f"{path}/run")[0] == 200
+    idle(web)
+    copy = slot.root / "usb/backup-hub/aktuell/doku/a.txt"
+    assert copy.read_text() == (nas / "doku/a.txt").read_text()
+    assert [e["name"] for e in web("GET", f"{path}/files")[1]["entries"]] == ["a.txt"]
+    [version] = web("GET", f"{path}/history?path=a.txt")[1]["versions"]
+    assert version["kind"] == "current"
+    assert web.raw("GET", f"{path}/download?path=a.txt", headers={"Cookie": f"bh_session={web.cookie}"})[1] == copy.read_bytes()
+    # Umbenennen und Zeitplan ändern geht auch ohne die Platte, sie bleibt dieselbe.
+    slot.unplug("usb")
+    status, changed = web("PUT", path, job(nas, name="Neu", schedule="manual"))
+    assert status == 200 and (changed["cloud"], changed["disk"], changed["disk_name"]) == ("disk", disk["id"], "usb")
+    for end in ("run", "check"):
+        status, answer = web("POST", f"{path}/{end}")
+        assert status == 409 and "nicht angeschlossen" in answer["error"]
+    status, answer = web("GET", f"{path}/files")
+    assert status == 409 and answer["error"] == "Die Platte „usb“ ist nicht angeschlossen."
+
+
+@pytest.mark.parametrize("body, text", [({"name": "fehlt"}, "nicht angeschlossen"), ({"name": "../x"}, "nicht angeschlossen"), ({}, "Angabe")])
+def test_disk_that_cannot_be_set_up(web, slot, body, text):
+    status, answer = web("POST", "/api/disks", body)
+    assert status in (400, 409) and text in answer["error"]
+
+
+def test_disk_job_needs_a_connected_disk(web, nas, slot):
+    for disk in ("", "f" * 16, None):
+        status, answer = web("POST", "/api/jobs", disk_job(nas, disk))
+        assert status in (400, 409), answer
+    status, answer = web("POST", "/api/jobs", disk_job(nas, "f" * 16, kind="sync", remote_path="/x"))
+    assert status == 400 and "Sync" in answer["error"]
+    assert config.load().jobs == []
+
+
+def test_a_disk_is_no_cloud(web, slot):
+    assert set(web("GET", "/api/clouds")[1]) == set(web("GET", "/api/status")[1]["clouds"]) == {"proton", "filen"}
+    for method, path in NEW[1:]:
+        assert web(method, path.replace("filen", "disk"))[0] == 404
+    assert web("GET", "/api/folders/cloud?cloud=disk")[0] == 400

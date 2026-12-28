@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from backup_hub.cloud import (AuthError, Cancelled, CliMissing, Cloud, CloudError, Node, NotFoundError,
-                              UnsupportedNameError)
+                              TargetProblem, UnsupportedNameError)
 from backup_hub.config import Config, Source
 from backup_hub.db import Database
 from backup_hub.diff import ARCHIVE_FORMAT, FileStat, archive_dir, compute_diff, file_sha1, scan_source
@@ -71,6 +71,8 @@ def _preflight(cfg: Config, client: Cloud) -> str | None:
         return problem
     try:
         return _login_problem(client)
+    except TargetProblem as exc:
+        return str(exc)
     except CloudError as exc:
         return f"{client.info.label} nicht erreichbar: {exc}"
 
@@ -86,7 +88,7 @@ def _connect(cfg: Config, client: Cloud, log: logging.Logger,
             return problem
         try:
             return _login_problem(client)
-        except CliMissing as exc:
+        except (CliMissing, TargetProblem) as exc:
             return str(exc)
         except CloudError as exc:
             log.warning("%s nicht erreichbar: %s Neuer Versuch (%d von %d) in %d Sekunden.",
@@ -117,7 +119,7 @@ def state_key(cloud: str, path: str) -> str:
 
 def index_key(cfg: Config, src: Source) -> str:
     """Der Index gilt für ein Cloud-Ziel: Ein neuer Cloud-Pfad bekommt eine vollständige Sicherung."""
-    return state_key(src.cloud, cloud_root(cfg, src))
+    return state_key(f"{src.cloud}:{src.disk}" if src.disk else src.cloud, cloud_root(cfg, src))
 
 
 @dataclass
@@ -180,6 +182,14 @@ def run_backup(cfg: Config, db: Database, client: Cloud, log: logging.Logger,
         indexed = db.entries(index_key(cfg, src))
         if indexed and not local:
             return RunResult("failed", f"Quelle ist leer, Abbruch zur Sicherheit: {src.local_path}")
+        try:
+            there = client.inventory(cloud_root(cfg, src))
+        except Cancelled:
+            return RunResult("stopped", "Angehalten.")
+        except CloudError as exc:
+            return RunResult("failed", str(exc))
+        if there is not None:  # Was im Ziel fehlt oder beschädigt ist, zählt nicht als gesichert.
+            indexed = {rp: st for rp, st in indexed.items() if rp not in local or there.get(rp) == st.size}
         found = _case_twins(client, local, indexed)
         twins |= found
         d = compute_diff({rp: st for rp, st in local.items() if rp not in found}, indexed)
@@ -195,7 +205,7 @@ def run_backup(cfg: Config, db: Database, client: Cloud, log: logging.Logger,
                   "Name, bitte umbenennen.", _printable(rp), _printable(kept), client.info.label)
 
     if dry_run:
-        words = {"new": "hochladen", "changed": "neue Version"}
+        words = {"new": "kopieren" if client.info.local else "hochladen", "changed": "neue Version"}
         planned = [("ins Archiv", g.relpath) for g in deletions] + [(words[u.kind], u.relpath) for u in uploads]
         planned += [("übersprungen", rp) for rp in twins]
         for action, rp in planned:
@@ -243,6 +253,7 @@ class _Run:
         self.total = len(deletions) + len(uploads)
         self.log.info("Lauf startet: %d Aufgabe(n)", self.total)
         try:
+            self._make_room(uploads)
             for gone in deletions:
                 self.progress(f"{gone.src.name}/{gone.relpath}")
                 self._delete(gone)
@@ -264,7 +275,36 @@ class _Run:
             self.result.status = "ok_with_errors"
             self.result.message = (f"{self.result.failed} Datei(en) fehlgeschlagen — "
                                    "nächster Lauf versucht es erneut.")
+        elif self.client.info.local:
+            self.result.message = "Alles ist auf der Platte. Läuft kein weiterer Job, kann sie ausgehängt werden."
         return self.result
+
+    def _make_room(self, uploads: list[_Upload]) -> None:
+        """Reicht der Platz? Bevor ein Lauf daran scheitert, müssen abgelaufene alte Versionen weichen."""
+        def missing() -> bool:
+            room = self.client.room()
+            return room is not None and need > room
+
+        try:
+            need = sum(up.stat.size for up in uploads)
+            if not missing():
+                return
+            need = sum(up.stat.size for up in uploads if not self._already_there(up))
+            if not missing():
+                return
+            for src in self.cfg.sources:
+                self._cleanup(src)
+            if not missing():
+                return
+            message = f"Der Platz auf der Platte reicht nicht: Gebraucht werden {_amount(need)}, frei sind {_amount(self.client.room())}."
+        except (CloudError, OSError) as exc:
+            message = str(exc)
+        self.result.status, self.result.message = "failed", message
+        raise _Stop
+
+    def _already_there(self, up: _Upload) -> bool:
+        node = self._in_cloud(up.src, self._target(up.src, up.relpath).rsplit("/", 1)[0]).get(self.client.info.fold(up.local.name))
+        return bool(node) and self._same_content(up, node)
 
     def progress(self, current: str) -> None:
         if self.on_progress:
@@ -331,7 +371,7 @@ class _Run:
     def _uploaded(self, up: _Upload) -> None:
         self.db.upsert_file(index_key(self.cfg, up.src), up.relpath, up.stat)
         setattr(self.result, up.kind, getattr(self.result, up.kind) + 1)
-        self.log.info("Hochgeladen (%s): %s", up.kind, self._target(up.src, up.relpath))
+        self.log.info("%s (%s): %s", "Kopiert" if self.client.info.local else "Hochgeladen", up.kind, self._target(up.src, up.relpath))
 
     def _upload(self, group: list[_Upload]) -> None:
         remote_dir = self._target(group[0].src, group[0].relpath).rsplit("/", 1)[0]
@@ -378,7 +418,7 @@ class _Run:
             try:
                 if node and self._same_content(up, node):
                     self.db.upsert_file(index_key(self.cfg, up.src), up.relpath, up.stat)
-                    self.log.info("Unverändert in der Cloud: %s", self._target(up.src, up.relpath))
+                    self.log.info("Schon vorhanden: %s", self._target(up.src, up.relpath))
                 elif node and self._already_kept(up, node):
                     up.kind = "changed"
                     ready.append(up)
@@ -397,7 +437,8 @@ class _Run:
             failed = self.client.archive_many(paths, archive)
         except CloudError as exc:
             failed = {uid: str(exc) for uid in replaced}
-        for uid, (up, node) in replaced.items():
+        # Zuerst die umgezogenen eintragen: Ein Fehler kann den Lauf beenden, und sie wären sonst nirgends verzeichnet.
+        for uid, (up, node) in sorted(replaced.items(), key=lambda item: item[0] in failed):
             if uid in failed:
                 # Ohne Archiv ginge die alte Fassung verloren.
                 self.fail(paths[uid], f"alte Fassung nicht gesichert: {failed[uid]}")
@@ -436,11 +477,20 @@ class _Run:
                     path = f"{folder}/{node.name}"
                     self.client.trash(path)
                     self.db.drop_versions(src.id, path)
-                    self.log.info("Alte Versionen in den Papierkorb verschoben: %s", path)
+                    self.log.info("Alte Versionen %s: %s", "endgültig gelöscht" if self.client.info.local
+                                  else "in den Papierkorb verschoben", path)
         except NotFoundError:
             pass
         except CloudError as exc:
             self.log.warning("Archiv-Aufräumen übersprungen: %s", exc)
+
+
+def _amount(size: int) -> str:
+    value, units = float(size), iter(("Byte", "KB", "MB", "GB", "TB"))
+    unit = next(units)
+    while value >= 1000 and unit != "TB":
+        value, unit = value / 1000, next(units)
+    return f"{value:.1f}".removesuffix(".0").replace(".", ",") + f" {unit}"
 
 
 def _same_second(node: Node, stat: FileStat) -> bool:
@@ -468,7 +518,7 @@ def _retry(fn: Callable[[], None], log: logging.Logger, what: str) -> None:
     for attempt in range(1, RETRIES + 1):
         try:
             return fn()
-        except (AuthError, NotFoundError, UnsupportedNameError):
+        except (AuthError, NotFoundError, TargetProblem, UnsupportedNameError):
             raise
         except CloudError as exc:
             log.warning("Versuch %d/%d für %s fehlgeschlagen: %s", attempt, RETRIES, what, exc)
@@ -488,7 +538,7 @@ def _upload(client: Cloud, local: Path, remote_dir: str, log: logging.Logger) ->
 def _archive(client: Cloud, remote_file: str, target_dir: str, log: logging.Logger) -> bool:
     """Verschiebt eine Datei ins Archiv. False, wenn es sie in der Cloud nicht mehr gibt."""
     if not client.exists(remote_file):
-        log.warning("In der Cloud schon nicht mehr vorhanden: %s", remote_file)
+        log.warning("Im Ziel schon nicht mehr vorhanden: %s", remote_file)
         return False
 
     def step() -> None:

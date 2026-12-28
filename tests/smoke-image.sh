@@ -51,4 +51,47 @@ docker compose stop
 docker compose up -d --pull never
 wait_healthy
 [[ $(cloud proton.cli.version) == 0.9.0 && $(cloud filen.cli.version) == 0.0.36 ]]
+
+echo "Festplatte: nach dem Start angeschlossen, gesichert, sauber ausgehängt"
+sudo mkdir -p /mnt/disks
+sudo mount -t tmpfs -o size=1m disks /mnt/disks
+sudo mount --make-shared /mnt/disks
+echo "Inhalt" | sudo tee /mnt/user/Fotos/bild.jpg >/dev/null
+docker compose -f compose.yaml -f tests/compose-offline.yaml up -d --pull never
+wait_healthy
+state() { call http://127.0.0.1:8765/api/status | jq -r "$1"; }
+until_state() { for _ in $(seq 60); do [[ $(state "$1") == "$2" ]] && return; sleep 1; done; state . >&2; return 1; }
+[[ $(state '.disks | "\(.mapped) \(.found | length)"') == "true 0" ]]
+try_disk() {  # Name, Befehl zum Formatieren, Optionen zum Einhängen
+  truncate -s 600M "/tmp/$1.img"
+  $2 "/tmp/$1.img" >/dev/null
+  sudo mkdir -p "/mnt/disks/$1"
+  sudo mount -o "loop$3" "/tmp/$1.img" "/mnt/disks/$1"
+  [[ -n $3 ]] || sudo chown 99:100 "/mnt/disks/$1"
+  until_state '.disks.found[].name' "$1"
+  id=$(call -d "{\"name\": \"$1\"}" http://127.0.0.1:8765/api/disks | jq -r .id)
+  job=$(call -d "{\"kind\": \"backup\", \"name\": \"$1\", \"local_path\": \"/nas/Fotos\", \"remote_path\": \"$1\", \"schedule\": \"connect\",
+    \"paused\": false, \"keep_days\": 90, \"cloud\": \"disk\", \"disk\": \"$id\"}" http://127.0.0.1:8765/api/jobs | jq -r .id)
+  call -d '{}' "http://127.0.0.1:8765/api/jobs/$job/run" >/dev/null
+  until_state ".jobs[] | select(.id == \"$job\") | .last_run.status" ok
+  cmp "/mnt/disks/$1/backup-hub/aktuell/$1/bild.jpg" /mnt/user/Fotos/bild.jpg
+  sudo umount "/mnt/disks/$1"  # scheitert, wenn der Container sie noch festhält
+  until_state '.disks.found | length' 0
+  echo "Fassung zwei von $1" | sudo tee /mnt/user/Fotos/bild.jpg >/dev/null
+  sudo mount -o "loop$3" "/tmp/$1.img" "/mnt/disks/$1"
+  for _ in $(seq 60); do cmp -s "/mnt/disks/$1/backup-hub/aktuell/$1/bild.jpg" /mnt/user/Fotos/bild.jpg && break; sleep 1; done
+  cmp "/mnt/disks/$1/backup-hub/aktuell/$1/bild.jpg" /mnt/user/Fotos/bild.jpg  # von selbst beim Anschließen
+  [[ $(sudo find "/mnt/disks/$1/backup-hub/alte-versionen" -name bild.jpg | wc -l) == 1 ]]
+  until_state '[.jobs[].state] | unique | join(",")' idle
+  sudo umount "/mnt/disks/$1"
+  until_state '.disks.found | length' 0
+  echo "$1: in Ordnung"
+}
+try_disk ext4 "mkfs.ext4 -q" ""
+if sudo apt-get install -y exfatprogs >/dev/null 2>&1 && sudo modprobe exfat 2>/dev/null; then
+  try_disk exfat mkfs.exfat ",uid=99,gid=100"
+else
+  echo "exFAT: hier nicht möglich, übersprungen"
+fi
+[[ $(docker exec backup-hub find /offline -type f | wc -l) == 0 ]]  # nichts landete im Arbeitsspeicher
 echo "Alles in Ordnung"

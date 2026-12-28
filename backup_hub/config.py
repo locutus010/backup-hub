@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
 import tomllib
 from dataclasses import asdict, dataclass, field, replace
@@ -54,6 +55,8 @@ class Source:
     paused: bool = False
     keep_days: int = 90  # Aufbewahrung alter Versionen, 0 = unbegrenzt
     cloud: str = "proton"  # Schlüssel aus CLOUDS, nach dem Anlegen fest
+    disk: str = ""  # Kennung der Platte, wenn cloud = "disk", ebenfalls fest
+    disk_name: str = ""  # ihr Ordner unter /mnt/disks, nur zum Anzeigen
 
     def __post_init__(self) -> None:
         self.id = self.id or _derived_id("backup", self.name)
@@ -103,6 +106,8 @@ class Config:
         return [*self.sources, *self.sync]
 
     def roots(self, cloud: str) -> Roots:
+        if cloud == "disk":
+            return Roots(CLOUDS["disk"].backups, CLOUDS["disk"].archive)
         return self.filen if cloud == "filen" else Roots(self.remote_root, self.archive_root)
 
     def job(self, job_id: str) -> Job:
@@ -150,15 +155,19 @@ def validate(cfg: Config) -> None:
         _check_cloud_path(cloud, cfg.roots(cloud).backups)
         _check_cloud_path(cloud, cfg.roots(cloud).archive)
     for job in cfg.jobs:
-        schedules.parse(job.schedule)
+        if schedules.parse(job.schedule).kind == "connect" and job.cloud != "disk":
+            raise ValueError("„Bei jedem Anschließen“ geht nur bei einem Backup auf eine Platte.")
+    for s in cfg.sources:
+        if bool(re.fullmatch(r"[0-9a-f]{16}", s.disk)) != (s.cloud == "disk") or (s.disk and s.cloud != "disk"):
+            raise ValueError("Bitte wähle eine Platte aus.")
     if any(s.keep_days < 0 for s in cfg.sources):
         raise ValueError("Aufbewahrung darf nicht negativ sein.")
     _validate_sync(cfg.sync)
     if len({job.id for job in cfg.jobs}) != len(cfg.jobs):
         raise ValueError("Zwei Jobs haben dieselbe Kennung.")
-    for cloud, info in CLOUDS.items():
-        roots = cfg.roots(cloud)
-        paths = [f"{roots.backups.rstrip('/')}/{s.remote_path.strip('/')}/" for s in cfg.sources if s.cloud == cloud]
+    for cloud, disk in {(name, "") for name in CLOUDS} | {(s.cloud, s.disk) for s in cfg.sources}:
+        info, roots = CLOUDS[cloud], cfg.roots(cloud)
+        paths = [f"{roots.backups.rstrip('/')}/{s.remote_path.strip('/')}/" for s in cfg.sources if (s.cloud, s.disk) == (cloud, disk)]
         paths += [roots.archive.rstrip("/") + "/"]
         paths += [p.remote_path.rstrip("/") + "/" for p in cfg.sync if p.cloud == cloud]
         _no_overlap("Cloud-Pfade", paths, info.folds_case)
@@ -178,6 +187,8 @@ def _validate_sync(pairs: list[SyncPair]) -> None:
     if len({p.name for p in pairs}) != len(pairs):
         raise ValueError("Sync-Namen müssen eindeutig sein.")
     for p in pairs:
+        if CLOUDS[p.cloud].local:
+            raise ValueError("Einen Sync gibt es nur mit einer Cloud. Für eine Platte leg ein Backup an.")
         if not p.name or not p.local_path or not p.remote_path:
             raise ValueError("Sync unvollständig: Name, lokaler Pfad und Remote-Pfad sind Pflicht.")
         if not os.path.isabs(p.local_path):

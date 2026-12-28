@@ -9,13 +9,14 @@ RUN pip install --no-cache-dir /src && rm -rf /src
 ENV BACKUP_HUB_CONFIG_DIR=/config \
     BACKUP_HUB_STATE_DIR=/config/state \
     BACKUP_HUB_NAS_ROOT=/nas \
+    BACKUP_HUB_DISK_ROOT=/offline \
     PROTON_DRIVE_CREDENTIALS_STORE=unsafe_file \
     FILEN_CLI_DATA_DIR=/config/filen \
     HOME=/config/home \
     TMPDIR=/config/tmp \
     PYTHONUNBUFFERED=1 \
     TZ=Europe/Berlin
-RUN mkdir /config /nas && chown 99:100 /config
+RUN mkdir /config /nas /offline && chown 99:100 /config
 
 # nobody:users, der übliche Eigentümer auf Unraid
 USER 99:100

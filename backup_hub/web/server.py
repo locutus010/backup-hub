@@ -13,7 +13,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from backup_hub.browse import Missing, NoSpace
 from backup_hub.clis import Installer
-from backup_hub.cloud import CLOUDS, CloudError, NotFoundError
+from backup_hub.cloud import ONLINE, CloudError, NotFoundError, TargetProblem
 from backup_hub.config import UnknownJob
 from backup_hub.login import Connection, FilenLogin, ProtonLogin
 from backup_hub.service import Busy, Service
@@ -37,7 +37,7 @@ log = logging.getLogger("backup_hub.web")
 
 
 def _pattern(path: str) -> re.Pattern[str]:
-    path = path.replace("<cloud>", f"(?P<cloud>{'|'.join(CLOUDS)})")
+    path = path.replace("<cloud>", f"(?P<cloud>{'|'.join(ONLINE)})")
     return re.compile(path.replace("<id>", r"(?P<id>[\w-]{1,64})").replace("<n>", r"(?P<n>\d{1,15})"), re.ASCII)
 
 
@@ -101,12 +101,12 @@ def create_server(host: str, port: int, service: Service, auth: Auth,
                 self._error(429, str(exc), {"Retry-After": str(exc.seconds)})
             except UnknownJob:
                 self._error(404, "Diesen Job gibt es nicht.")
-            except Busy as exc:
+            except (Busy, TargetProblem) as exc:
                 self._error(409, str(exc))
             except Missing as exc:
                 self._error(404, str(exc))
             except NotFoundError:
-                self._error(404, "In der Cloud nicht gefunden.")
+                self._error(404, "Am Ziel nicht gefunden.")
             except CloudError as exc:
                 self._error(502, str(exc))
             except NoSpace as exc:

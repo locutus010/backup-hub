@@ -17,6 +17,9 @@ services:
       # Trag nur Ordner ein, die es schon gibt: Fehlende legt Docker sonst leer an.
       - /mnt/user/Fotos:/nas/Fotos:ro
       - /mnt/user/Dokumente:/nas/Dokumente
+      # Nur für Backups auf eine Festplatte (Unraid: Unassigned Devices). Immer der ganze Ordner /mnt/disks und mit „rslave",
+      # sonst sieht der Container später angeschlossene Platten nicht.
+      # - /mnt/disks:/offline:rslave
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]

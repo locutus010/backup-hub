@@ -10,12 +10,13 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Callable
 
-from backup_hub import config, schedule
+from backup_hub import config, disks, schedule
 from backup_hub.cloud import Cancelled
-from backup_hub.config import Config, Job, Roots, kind
+from backup_hub.config import Config, Job, Roots, Source, kind
 from backup_hub.db import AlreadyRunning, Database, PlanState, RunLock, RunRow
 from backup_hub.engine import Progress
-from backup_hub.providers import open_client
+from backup_hub.disks import Disk
+from backup_hub.providers import client_for
 from backup_hub.runner import LOCKS, execute_job
 
 RETRIES = 3
@@ -28,7 +29,7 @@ log = logging.getLogger("backup_hub.service")
 
 
 class Busy(Exception):
-    """Der Job läuft oder wartet schon."""
+    """Der Job läuft oder wartet schon, oder seine Platte fehlt."""
 
 
 @dataclass
@@ -55,6 +56,7 @@ class Service:
         self._active: dict[str, _Order | None] = {"backup": None, "sync": None}
         self._checks: dict[str, dict] = {}
         self._errors: dict[str, str] = {}
+        self._disks = disks.Watch()
         self._stopping = threading.Event()
         self._threads: list[threading.Thread] = []
 
@@ -121,15 +123,21 @@ class Service:
         except ValueError as exc:
             log.error("%s", exc)
             return
+        seen = self._disks.look() if any(job.cloud == "disk" for job in cfg.jobs) else []
         with self._cond, closing(open_db()) as db:
             for job in cfg.jobs:
-                self._plan_job(db, job, now)
+                self._plan_job(db, job, now, _present(job, seen))
             self._cond.notify_all()
 
-    def _plan_job(self, db: Database, job: Job, now: datetime) -> None:
+    def _plan_job(self, db: Database, job: Job, now: datetime, present: bool) -> None:
         state = db.plan_state(job.id)
         if state is None or state.schedule != job.schedule:
-            return db.put_plan_state(job.id, PlanState(job.schedule, _next(job, now), 0))
+            state = PlanState(job.schedule, _next(job, now), 0)
+            db.put_plan_state(job.id, state)
+        if not present:
+            if job.schedule == "connect" and not state.next_at:
+                db.put_plan_state(job.id, replace(state, next_at=now.isoformat(timespec="seconds"), retries=0))
+            return  # ein fälliger Job bleibt fällig, bis die Platte da ist
         if state.next_at and now >= datetime.fromisoformat(state.next_at):
             db.put_plan_state(job.id, replace(state, next_at=_next(job, now)))
             if not job.paused and not self._order(job.id):
@@ -194,7 +202,7 @@ class Service:
             self._checks.pop(job.id, None)
             self._errors.pop(job.id, None)
 
-        with closing(open_db()) as db, open_client(job.cloud, order.cancel) as client:
+        with closing(open_db()) as db, client_for(job, order.cancel) as client:
             try:
                 result = execute_job(cfg, job, db, client, dry_run=order.check,
                                      approved=order.approved, on_start=started, on_progress=progress)
@@ -229,6 +237,8 @@ class Service:
 
     def _enqueue(self, order: _Order) -> None:
         job = load_config().job(order.job)
+        if job.cloud == "disk" and not _present(job, self._disks.look()):
+            raise Busy(f"Die Platte „{job.disk_name}“ ist nicht angeschlossen.")
         with self._cond:
             if self._order(job.id):
                 raise Busy(f"„{job.name}“ läuft oder wartet schon.")
@@ -273,6 +283,8 @@ class Service:
                 raise ValueError("Die Art eines Jobs lässt sich nicht ändern. Leg dafür einen neuen an.")
             if not new and cfg.job(job.id).cloud != job.cloud:
                 raise ValueError("Die Cloud eines Jobs lässt sich nicht ändern. Leg dafür einen neuen an.")
+            if not new and isinstance(job, Source) and cfg.job(job.id).disk != job.disk:
+                raise ValueError("Die Platte eines Jobs lässt sich nicht ändern. Leg dafür einen neuen an.")
             jobs = cfg.sources if kind(job) == "backup" else cfg.sync
             if new:
                 jobs.append(job)
@@ -310,11 +322,13 @@ class Service:
         try:
             cfg = load_config()
         except ValueError as exc:
-            return {"config_error": str(exc), "jobs": []}
+            return {"config_error": str(exc), "jobs": [], "disks": {"mapped": False, "found": []}}
+        seen = self._disks.look()
+        shown = {"mapped": disks.mapped(), "found": [{"id": d.id, "name": d.name, "free": d.free, "total": d.total} for d in seen]}
         with self._cond, closing(open_db()) as db:
-            return {"config_error": None, "jobs": [self._job_status(db, job) for job in cfg.jobs]}
+            return {"config_error": None, "jobs": [self._job_status(db, job, _present(job, seen)) for job in cfg.jobs], "disks": shown}
 
-    def _job_status(self, db: Database, job: Job) -> dict:
+    def _job_status(self, db: Database, job: Job, present: bool) -> dict:
         order, last, plan = self._order(job.id), _last_finished(db, job.id), db.plan_state(job.id)
         state = "idle"
         if order in self._active.values() and order:
@@ -331,7 +345,9 @@ class Service:
             "next_at": plan.next_at if plan and not job.paused else None,
             "check": self._checks.get(job.id), "problem": problem,
             "blocked_run": last.id if last and deletions(last) else None,
-            "days": _days(db, job.id, self.clock()),
+            "days": _days(db, job.id, self.clock()), "present": present,
+            "waiting": not present and not job.paused and bool(plan and plan.next_at)
+            and datetime.fromisoformat(plan.next_at) <= self.clock(),
         }
 
 
@@ -373,6 +389,10 @@ def _days(db: Database, job_id: str, now: datetime) -> list[dict]:
 
 def _last_finished(db: Database, job_id: str) -> RunRow | None:
     return next((r for r in db.runs(job=job_id, limit=2) if r.status != "running"), None)
+
+
+def _present(job: Job, seen: list[Disk]) -> bool:
+    return job.cloud != "disk" or any(disk.id == job.disk for disk in seen)
 
 
 def _next(job: Job, now: datetime) -> str | None:

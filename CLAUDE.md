@@ -33,6 +33,7 @@ BACKUP_HUB_NAS_ROOT=/mnt/nas uv run backup-hub web   # Oberfläche auf http://12
 
 Backup (`plans/2026-07-12-protonback.md`), Sync (`plans/2026-12-23-sync.md`) und Weboberfläche
 (`plans/2026-12-23-web.md`, Design `specs/2026-12-23-web-design.md`) sind gebaut, alles unter `docs/superpowers/`.
+Backup auf eine Festplatte: Design `specs/2026-12-28-festplatte-design.md`.
 Filen als zweiter Anbieter und CLIs außerhalb des Images: `plans/2026-12-25-filen.md`, Design `specs/2026-12-25-filen-design.md`.
 Die früher geplante Terminal-Oberfläche und der systemd-Timer sind entfallen, die Weboberfläche ersetzt beide.
 Backup, Sync und Weboberfläche sind am echten Proton-Konto getestet, Backup und Sync auch am echten Filen-Konto (nur in
@@ -58,13 +59,14 @@ __main__.py · web/ (server, api, auth, static)   ← Einstieg, HTTP, Oberfläch
         reconcile.py · trees.py       ← Sync: Entscheidung je Datei · Auflisten beider Seiten
 login.py · providers.py       ← Anmeldung und Verbindung · wählt den Client eines Jobs
 proton.py · filen.py          ← je ein Client
+disks.py                      ← Platten finden, einrichten und der Client dafür
 clis.py                       ← CLIs finden, laden, prüfen, umschalten
 cloud.py                      ← gemeinsame Schnittstelle `Cloud`, Fehler, Eigenschaften der Anbieter (`CLOUDS`)
 config.py  schedule.py  db.py  diff.py
 ```
 
 `engine`, `syncer`, `trees`, `browse` und `service` kennen nur `cloud.py`. Unterschiede der Anbieter stehen als Eigenschaft in
-`CloudInfo` (`folds_case`, `checksums`), nie als Abfrage auf den Namen. In der Oberfläche nennen nur `cloud.js` und `connect.js` Anbieter.
+`CloudInfo` (`folds_case`, `checksums`, `local`), nie als Abfrage auf den Namen. In der Oberfläche nennen nur `cloud.js` und `connect.js` Anbieter.
 
 Die Oberfläche (`web/static/`) ist HTML, CSS und JavaScript ohne Bausystem und ohne fremde Bibliotheken. Gestaltung: `specs/2026-12-25-oberflaeche-design.md`.
 Farbe trägt immer Bedeutung und steht nie allein. Farben und Abstände kommen aus den Variablen in `app.css`, hell und dunkel zugleich.
@@ -115,10 +117,14 @@ nur nach nachweislich gelungener Aktion geschrieben, denn aus ihm folgen später
   CLI wird nie weitergegeben, sie enthält die Mailadresse.
 - **Abmelden heißt gelöscht.** Beide CLIs lassen beim Abmelden Anmeldedaten liegen (Proton ohne Netz, Filen immer), deshalb löscht Backup Hub
   selbst und meldet nur dann Erfolg. Tests dürfen dabei nie an die echte Anmeldung dieses Rechners geraten (`tests/conftest.py`).
+- **Platten: nur mit Kennung, nur auf demselben Gerät.** Ein leerer Einhängepunkt ist ein beschreibbarer Ordner im Arbeitsspeicher des NAS. Deshalb
+  prüft `DiskClient` bei jedem Schritt Kennung oder Gerätenummer (`_base`, `_still_there`). Geschrieben wird erst nach `.unfertig`, dann `fsync`, dann
+  umbenannt, nie überschrieben. Alle Backup-Läufe gleichen vorher mit `inventory` ab, was wirklich auf der Platte ist.
+- **Umgezogene Fassungen zuerst eintragen** (`engine._keep_old`): Ein Fehler kann den Lauf beenden, sie wären sonst nirgends verzeichnet.
 - **Tests brauchen nie ein echtes Konto und kein Internet.** Die CLIs werden durch die ausführbaren Fake-Skripte
   `tests/fakes/proton-drive` und `tests/fakes/filen` ersetzt (Remote-Zustand als JSON in `$FAKE_REMOTE` und `$FAKE_FILEN`).
 - **Alle Pfade sind per Env übersteuerbar**, damit Tests isoliert bleiben:
-  `BACKUP_HUB_CONFIG_DIR`, `BACKUP_HUB_STATE_DIR`, `BACKUP_HUB_NAS_ROOT`, `PROTON_DRIVE_CLI`, `FILEN_CLI`,
+  `BACKUP_HUB_CONFIG_DIR`, `BACKUP_HUB_STATE_DIR`, `BACKUP_HUB_NAS_ROOT`, `BACKUP_HUB_DISK_ROOT`, `PROTON_DRIVE_CLI`, `FILEN_CLI`,
   `FILEN_CLI_DATA_DIR`.
 - **`proton.py` und `filen.py` isolieren die CLIs.** Weicht eine reale CLI ab, ändert sich nur die Datei dort, `Cloud` bleibt stabil.
 - **SQLite im WAL-Modus**, jede Anfrage öffnet ihre eigene Verbindung. Läufe serialisiert der `RunLock` (fcntl-Datei-Lock).

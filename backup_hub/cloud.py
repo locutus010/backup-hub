@@ -28,6 +28,14 @@ class CliMissing(CloudError):
     """Die CLI des Anbieters ist noch nicht geladen."""
 
 
+class TargetProblem(CloudError):
+    """Am Ziel stimmt etwas nicht, das ein neuer Versuch nicht behebt, etwa eine volle Platte."""
+
+
+class TargetMissing(TargetProblem):
+    """Die Platte ist nicht angeschlossen."""
+
+
 class Cancelled(Exception):
     """Hält einen Lauf vor dem nächsten Schritt an."""
 
@@ -41,6 +49,7 @@ class CloudInfo:
     archive: str
     folds_case: bool  # gelten „Foto.jpg“ und „foto.jpg“ als derselbe Name?
     checksums: bool
+    local: bool = False  # eine Platte am NAS: ohne Anmeldung, CLI und Papierkorb
 
     @property
     def short(self) -> str:
@@ -56,7 +65,10 @@ CLOUDS = {info.id: info for info in (
     CloudInfo("proton", "Proton Drive", "/my-files", "/my-files/backup/nas", "/my-files/backup/archive",
               folds_case=False, checksums=True),
     CloudInfo("filen", "Filen", "", "/backup/nas", "/backup/archive", folds_case=True, checksums=False),
+    # Ob Groß- und Kleinschreibung zählt, hängt vom Dateisystem ab. Der Client sieht nach, geprüft wird vorsichtig.
+    CloudInfo("disk", "Festplatte", "", "/backup-hub/aktuell", "/backup-hub/alte-versionen", folds_case=True, checksums=False, local=True),
 )}
+ONLINE = {name: info for name, info in CLOUDS.items() if not info.local}
 
 
 @dataclass(frozen=True)
@@ -144,6 +156,14 @@ class Cloud(ABC):
     @abstractmethod
     def trash_many(self, items: dict[str, str]) -> dict[str, str]:
         """{Kennung: Pfad} in den Papierkorb; liefert {Kennung: Grund} der gescheiterten."""
+
+    def inventory(self, path: str) -> dict[str, int] | None:
+        """Was wirklich da ist, {Pfad: Größe}. None, wenn das Nachsehen zu lange dauert und der Index gelten muss."""
+        return None
+
+    def room(self) -> int | None:
+        """Freier Platz in Byte, None wenn unbekannt."""
+        return None
 
     def name_problem(self, local: Path) -> str | None:
         """Warum sich eine Datei unter diesem Namen nicht hochladen lässt."""

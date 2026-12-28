@@ -1,6 +1,6 @@
 # Backup Hub
 
-Verbindet NAS-Ordner mit Proton Drive oder Filen, je Job wählbar. Läuft als Docker-Container auf dem NAS, wird im Browser
+Sichert NAS-Ordner nach Proton Drive, Filen oder auf eine Festplatte am NAS, je Job wählbar. Läuft als Docker-Container auf dem NAS, wird im Browser
 bedient und nutzt die offiziellen CLIs beider Anbieter. Backup Hub selbst ist ein privates Projekt, kein offizielles Programm
 von Proton oder Filen, und wird von beiden nicht unterstützt.
 
@@ -8,7 +8,7 @@ Es gibt zwei Arten von Jobs:
 
 | | Backup | Sync |
 |---|---|---|
-| Richtung | NAS → Cloud | beide |
+| Richtung | NAS → Cloud oder Festplatte | NAS ↔ Cloud |
 | Geänderte Datei | alte Fassung bleibt als Version erhalten | wird auf der anderen Seite übernommen |
 | Gelöschte Datei | bleibt als Version erhalten | wird auf der anderen Seite auch gelöscht |
 | Zweck | Sicherung | an beiden Orten mit denselben Dateien arbeiten |
@@ -182,6 +182,38 @@ docker exec -it backup-hub backup-hub password
 - **Ausgelassen und im Log genannt** werden Symlinks, Proton Docs und Sheets, nicht lesbare Namen und Namen, die auf einer
   Seite Datei und auf der anderen Ordner sind.
 
+## Offline-Backup auf eine Festplatte
+
+Eine Platte, die nur zum Sichern am NAS hängt, schützt auch vor Schadsoftware und vor einem gesperrten Cloud-Konto. Backup Hub legt die
+Dateien dort als normale Ordner ab, lesbar an jedem Rechner.
+
+**Einrichten (Unraid mit dem Plugin Unassigned Devices):**
+
+1. Im Stack diese Zeile unter `volumes` ergänzen und ihn aktualisieren. Nimm immer den ganzen Ordner `/mnt/disks`, nicht die einzelne
+   Platte, und lass `rslave` stehen: Sonst sieht der Container später angeschlossene Platten nicht, oder Unraid kann sie nicht sauber
+   aushängen.
+
+   ```yaml
+      - /mnt/disks:/offline:rslave
+   ```
+
+2. Platte einhängen. Darf Backup Hub nicht darauf schreiben, hilft im Terminal des NAS `chown 99:100 /mnt/disks/NAME`.
+3. Einen Job anlegen, als Ziel „Festplatte am NAS" und dann die Platte wählen. Sie bekommt eine kleine Kennungsdatei
+   (`.backup-hub-platte.json`), an der Backup Hub sie künftig erkennt. Bitte nicht löschen.
+4. Den ersten Lauf von Hand starten.
+
+**So arbeitet es:**
+
+- **Start:** „Bei jedem Anschließen", nach Zeitplan oder von Hand. Fehlt die Platte zum Termin, wartet der Job und startet, sobald sie da
+  ist. Bemerkt wird sie innerhalb einer halben Minute.
+- **Aushängen** machst du in Unraid. Links in der Leiste steht, ob die Platte gerade benutzt wird.
+- **Auf der Platte** liegt der aktuelle Stand unter `backup-hub/aktuell`, frühere Fassungen unter `backup-hub/alte-versionen`. Abgelaufene
+  Fassungen werden endgültig gelöscht, einen Papierkorb gibt es dort nicht.
+- **Jeder Lauf sieht nach, was wirklich auf der Platte ist.** Fehlt dort etwas oder hat es die falsche Größe, kopiert er es neu.
+- **Ein Job gehört zu einer Platte.** Für eine zweite legst du einen zweiten Job an.
+- **Nicht verschlüsselt:** Wer die Platte hat, kann alles lesen. Dagegen hilft nur eine verschlüsselt formatierte Platte.
+- **Dateisystem:** Am besten XFS, ext4 oder Btrfs. exFAT und NTFS unterscheiden Groß- und Kleinschreibung meist nicht, FAT32 kann keine Dateien ab 4 GB.
+
 ## Was bei Filen anders ist
 
 - **Groß- und Kleinschreibung:** Für Filen sind `Foto.jpg` und `foto.jpg` im selben Ordner dieselbe Datei. Liegen auf dem NAS
@@ -219,7 +251,7 @@ local_path = "/mnt/nas/fotos"     # muss ein Mount sein, sonst require_mount = f
 remote_path = "fotos"             # unterhalb von remote_root
 schedule = "daily 03:00"          # manual, hourly, daily HH:MM, weekly 0-6 HH:MM (0 = Montag)
 keep_days = 90                    # 0 = unbegrenzt
-cloud = "proton"                  # oder "filen"
+cloud = "proton"                  # oder "filen"; Backups auf eine Platte legst du in der Oberfläche an
 
 [[sync]]
 name = "Dokumente"

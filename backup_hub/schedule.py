@@ -6,12 +6,12 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 
 DAYS = ("Montags", "Dienstags", "Mittwochs", "Donnerstags", "Freitags", "Samstags", "Sonntags")
-PATTERN = re.compile(r"(manual|hourly)|(daily) ([01]\d|2[0-3]):([0-5]\d)|(weekly) ([0-6]) ([01]\d|2[0-3]):([0-5]\d)")
+PATTERN = re.compile(r"(manual|hourly|connect)|(daily) ([01]\d|2[0-3]):([0-5]\d)|(weekly) ([0-6]) ([01]\d|2[0-3]):([0-5]\d)")
 
 
 @dataclass(frozen=True)
 class Schedule:
-    kind: str  # "manual", "hourly", "daily", "weekly"
+    kind: str  # "manual", "hourly", "daily", "weekly", "connect" (sobald die Platte da ist)
     time: time | None = None
     weekday: int | None = None  # 0 = Montag
 
@@ -29,7 +29,7 @@ def parse(text: str) -> Schedule:
 
 def next_after(s: Schedule, moment: datetime) -> datetime | None:
     """Der nächste Termin nach moment, nie moment selbst."""
-    if s.kind == "manual":
+    if s.kind in ("manual", "connect"):
         return None
     if s.kind == "hourly":
         return moment.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
@@ -46,4 +46,6 @@ def describe(s: Schedule) -> str:
         return "Nur von Hand"
     if s.kind == "hourly":
         return "Stündlich"
+    if s.kind == "connect":
+        return "Bei jedem Anschließen"
     return f"{DAYS[s.weekday] if s.kind == 'weekly' else 'Täglich'} um {s.time:%H:%M}"

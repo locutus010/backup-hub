@@ -1,9 +1,19 @@
 // Übersicht: Zustand in einem Satz, je Job eine Zeile mit den letzten Tagen, dem letzten und dem nächsten Lauf.
 import { setupBox } from "./cloud.js";
 import { jobForm } from "./form.js";
-import { action, api, cloudPath, count, h, icon, outcome, upper, when } from "./ui.js";
+import { action, api, cloudPath, count, h, icon, onDisk, outcome, target, upper, when } from "./ui.js";
 
 const names = (jobs) => new Intl.ListFormat("de-DE").format(jobs.map((job) => job.name));
+
+// Startet dieser Job, sobald seine Platte angeschlossen wird?
+const waits = (job) => job.waiting || (!job.present && !job.paused && job.schedule === "connect");
+
+function nextRun(job) {
+  if (job.paused) return ["Pausiert"];
+  if (waits(job)) return ["Wartet auf die Platte", "Startet beim Anschließen"];
+  if (job.schedule === "connect") return ["Beim nächsten Anschließen"];
+  return job.next_at ? [upper(when(job.next_at)), job.schedule_text.split(" um ")[0]] : ["Nur von Hand"];
+}
 
 function headline(status) {
   const { jobs, clouds } = status;
@@ -19,10 +29,13 @@ function headline(status) {
     broken.length ? `Probleme gab es bei ${names(broken)}.` : "Alles andere läuft weiter."];
   if (broken.length) return [`Bei ${names(broken)} gab es ein Problem.`, "Was los ist, steht unten beim Job."];
   if (active.length) return [`${names(active)} ${active.length > 1 ? "laufen" : "läuft"} gerade.`, "Du kannst die Seite schließen, es geht im Hintergrund weiter."];
-  const next = jobs.filter((job) => job.next_at).sort((a, b) => a.next_at.localeCompare(b.next_at))[0];
+  const waiting = jobs.filter(waits);
+  const next = jobs.filter((job) => job.next_at && !job.waiting).sort((a, b) => a.next_at.localeCompare(b.next_at))[0];
   const never = jobs.filter((job) => !job.last_run);
   return [never.length === jobs.length ? "Alles bereit für den ersten Lauf." : "Alles in Ordnung.",
-    next ? `Als Nächstes: ${next.name}, ${when(next.next_at)}.` : "Kein Job läuft von selbst, starte sie bei Bedarf."];
+    [next && `Als Nächstes: ${next.name}, ${when(next.next_at)}.`,
+      waiting.length > 0 && `${names(waiting)} ${waiting.length > 1 ? "starten, sobald ihre Platte" : "startet, sobald die Platte"} angeschlossen ist.`]
+      .filter(Boolean).join(" ") || "Kein Job läuft von selbst, starte sie bei Bedarf."];
 }
 
 function grouped(planned, total) {
@@ -74,7 +87,7 @@ export function jobsView(main, { refresh }) {
     redraw();
     editing = which;
     const job = status.jobs.find((j) => j.id === which) ?? null;
-    const form = jobForm(job, settings, status.clouds, () => {
+    const form = jobForm(job, settings, status, () => {
       editing = null;
       formSlot.replaceChildren();
       redraw();
@@ -101,7 +114,7 @@ export function jobsView(main, { refresh }) {
       h("p", { class: "break" }, `Angehalten: ${count(n, "Datei würde", "Dateien würden")} gelöscht, ungewöhnlich viele. Bisher ist nichts passiert.`),
       deletions
         ? [grouped(deletions, deletions.length),
-          h("p", { class: "small" }, `Gelöschtes liegt ${job.trash_days ? count(job.trash_days, "Tag", "Tage") : "unbegrenzt"} im NAS-Papierkorb oder im Papierkorb von ${status.clouds[job.cloud].label}. `
+          h("p", { class: "small" }, `Gelöschtes liegt ${job.trash_days ? count(job.trash_days, "Tag", "Tage") : "unbegrenzt"} im NAS-Papierkorb oder im Papierkorb von ${target(job, status.clouds)}. `
             + "Willst du die Dateien behalten, leg sie dort wieder an, wo sie fehlen, und versuch es erneut."), h("p", {}),
           h("div", { class: "actions" }, send(job, `${count(n, "Datei", "Dateien")} löschen`, "run", { approved_run: job.blocked_run }, { class: "danger" }),
             send(job, "Erneut versuchen", "run", {}, { "data-key": `${job.id}-nochmal` }))]
@@ -115,7 +128,7 @@ export function jobsView(main, { refresh }) {
   const menu = (job, idle) => {
     const id = `menue-${job.id}`;
     const box = h("div", { id, popover: "auto", class: "menu" },
-      idle && !job.blocked_run && send(job, "Nur prüfen", "check"),
+      idle && job.present && !job.blocked_run && send(job, "Nur prüfen", "check"),
       idle && h("button", { type: "button", "data-key": `${job.id}-edit`, onclick: () => edit(job.id) }, "Bearbeiten"),
       h("a", { class: "button", href: `#/dateien/${job.id}` }, "Dateien ansehen"),
       h("a", { class: "button", href: `#/laeufe/${job.id}` }, "Verlauf ansehen"));
@@ -149,20 +162,21 @@ export function jobsView(main, { refresh }) {
   const card = (job) => {
     const backup = job.kind === "backup";
     const provider = settings?.clouds[job.cloud];
-    const cloud = !provider ? job.remote_path : cloudPath(provider, backup ? `${provider.remote_root}/${job.remote_path}` : job.remote_path);
+    const cloud = onDisk(job) ? `${job.disk_name}/backup-hub/aktuell/${job.remote_path}` : !provider ? job.remote_path : cloudPath(provider, backup ? `${provider.remote_root}/${job.remote_path}` : job.remote_path);
     const idle = job.state === "idle";
     const { progress, check } = job;
     const [text, tone] = job.last_run ? outcome(job.last_run) : ["Noch nie gelaufen", ""];
     const mark = !job.last_run ? "idle" : job.blocked_run || tone === "warn" ? "warn" : tone === "bad" ? "bad" : "ok";
     const now = [];
+    const [first, second] = nextRun(job);
     if (idle) {
       now.push(h("div", { class: `last ${mark}` }, icon(mark), h("div", {}, h("span", { class: "sr" }, "Letzter Lauf: "),
         h("span", { class: "break" }, job.blocked_run ? "Wartet auf dich" : tone === "bad" ? "Gescheitert" : text), job.last_run && h("span", { class: "line soft small" }, upper(when(job.last_run.finished_at ?? job.last_run.started_at))))),
-      h("div", { class: !job.paused && job.next_at ? "next due" : "next" }, h("span", { class: "sr" }, "Nächster Lauf: "), job.paused ? "Pausiert" : job.next_at ? upper(when(job.next_at)) : "Nur von Hand",
-        !job.paused && job.next_at && h("span", { class: "line soft small" }, job.schedule_text.split(" um ")[0])));
+      h("div", { class: !job.paused && job.next_at && !waits(job) ? "next due" : "next" }, h("span", { class: "sr" }, "Nächster Lauf: "), first,
+        second && h("span", { class: "line soft small" }, second)));
     } else {
       const busy = Boolean(progress?.total);
-      let words = { queued: "Wartet, bis der laufende Job fertig ist", checking: "Vergleicht, ohne etwas zu ändern …" }[job.state] ?? "Vergleicht NAS und Cloud …";
+      let words = { queued: "Wartet, bis der laufende Job fertig ist", checking: "Vergleicht, ohne etwas zu ändern …" }[job.state] ?? `Vergleicht NAS und ${onDisk(job) ? "Platte" : "Cloud"} …`;
       if (job.state === "stopping") words = "Wird angehalten …";
       else if (busy) words = `${progress.done.toLocaleString("de-DE")} von ${count(progress.total, "Datei", "Dateien")}`;
       else if (progress?.current) words = progress.current;
@@ -174,10 +188,10 @@ export function jobsView(main, { refresh }) {
       h("div", { class: "job" },
         h("div", { class: "who" }, h("h2", { class: "break" }, job.name),
           h("p", { class: "path small", title: `${job.local_path} ${backup ? "→" : "↔"} ${cloud}` }, h("span", { class: "soft break" }, job.local_path),
-            h("span", { class: `way ${job.kind}` }, icon(backup ? "right" : "both"), h("span", { class: "sr" }, backup ? "Backup nach" : "Sync mit"), h("span", { class: "soft" }, status.clouds[job.cloud].label)))),
+            h("span", { class: `way ${job.kind}` }, icon(backup ? "right" : "both"), h("span", { class: "sr" }, backup ? "Backup nach" : "Sync mit"), h("span", { class: "soft" }, target(job, status.clouds))))),
         history(job), now,
         h("div", { class: "actions" }, idle
-          ? !job.blocked_run && send(job, [icon("play"), "Starten"], "run", undefined, { "aria-label": `${job.name} jetzt starten` })
+          ? job.present && !job.blocked_run && send(job, [icon("play"), "Starten"], "run", undefined, { "aria-label": `${job.name} jetzt starten` })
           : job.state !== "stopping" && send(job, [icon("stop"), job.state === "queued" ? "Nicht starten" : "Anhalten"], "cancel"), menu(job, idle))),
       job.blocked_run && idle ? decision(job) : null,
       job.problem && !job.blocked_run && idle && h("div", { class: `note ${tone === "warn" ? "warn" : "error"} spread` }, h("p", { class: "break" }, job.problem),
@@ -220,6 +234,7 @@ export function jobsView(main, { refresh }) {
     [title.textContent, subtitle.textContent] = headline(now);
     add.hidden = editing === "neu" || Boolean(now.config_error);
     table.hidden = !now.jobs.length;
+    formSlot.firstElementChild?.showDisks(now.disks);
     warn(now);
     if (editing && editing !== "neu") return;  // ein offenes Formular nie unter den Fingern austauschen
     if (list.querySelector(":popover-open")) return;  // ein offenes Menü auch nicht
