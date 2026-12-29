@@ -1,6 +1,6 @@
 [project]
 name = "backup-hub"
-version = "0.7.0"
+version = "0.8.0"
 description = "NAS-Backup und Sync mit Proton Drive und Filen, im Browser bedienbar"
 requires-python = ">=3.12"
 dependencies = [
