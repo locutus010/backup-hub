@@ -182,6 +182,18 @@ docker exec -it backup-hub backup-hub password
 - **Ausgelassen und im Log genannt** werden Symlinks, Proton Docs und Sheets, nicht lesbare Namen und Namen, die auf einer
   Seite Datei und auf der anderen Ordner sind.
 
+## Mehrere Ordner in einem Backup
+
+Ein Backup-Job kann mehrere NAS-Ordner sichern: im Formular auf *Weiterer Ordner* klicken, mit dem Papierkorb-Symbol nimmst du einen wieder
+heraus. Sync und Foto-Jobs haben immer genau einen Ordner.
+
+- **Ablage:** Jeder Ordner bekommt im Backup einen eigenen Unterordner. Ergänzt du einen bestehenden Job, bleiben die bisherigen Dateien, wo
+  sie sind, und nur die neuen Ordner bekommen einen Unterordner.
+- **Herausgenommen** heißt nur: wird nicht mehr gesichert. Auf dem NAS passiert nichts, und was schon im Backup liegt, bleibt dort. Den Platz
+  gibst du selbst frei, indem du es dort löschst. Nimmst du den Ordner wieder auf, macht der Job an der alten Stelle weiter.
+- **Fehlt ein Ordner oder ist er plötzlich leer,** hält der ganze Job an und ändert nichts.
+- **Anderer Pfad:** Trägst du bei einem Ordner mit eigenem Unterordner einen anderen Pfad ein, zählt das als neuer Ordner.
+
 ## Fotos aus Proton Drive laden
 
 Die Proton-App am Handy sichert deine Fotos in Proton Drive. Ein Foto-Job holt sie von dort aufs NAS, **immer nur in diese Richtung**: In
@@ -269,6 +281,8 @@ local_path = "/mnt/nas/fotos"     # muss ein Mount sein, sonst require_mount = f
 remote_path = "fotos"             # unterhalb von remote_root
 schedule = "daily 03:00"          # manual, hourly, daily HH:MM, weekly 0-6 HH:MM (0 = Montag)
 keep_days = 90                    # 0 = unbegrenzt
+# Weitere Ordner für diesen Job, jeder mit eigenem Unterordner im Backup:
+# more = [{ path = "/mnt/nas/bilder", name = "bilder" }]
 cloud = "proton"                  # oder "filen"; Backups auf eine Platte legst du in der Oberfläche an
 
 [[sync]]

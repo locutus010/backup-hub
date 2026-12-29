@@ -4,12 +4,13 @@ import logging
 import os
 import random
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from backup_hub import engine
 from backup_hub.cloud import Cancelled, CloudError, NotFoundError
-from backup_hub.config import Config, Source
+from backup_hub.config import Config, Folder, Source
 from backup_hub.db import Database
 from backup_hub.engine import cloud_root, run_backup
 from tests.test_sync_random import NAMES, FilenMemory, MemoryCloud
@@ -77,15 +78,22 @@ class FilenBackup(Unconfirmed, FilenMemory):
 TWINS = ["A.txt", "O/c.txt", "o/P/d.txt"]
 
 
-@pytest.mark.parametrize("seed", range(150))
+# Unterordner im Ziel je NAS-Ordner; "" = direkt im Job-Ordner
+LAYOUTS = [[""]] * 150 + [["", "zwei"]] * 60 + [["eins", "zwei", "drei"]] * 60
+
+
+@pytest.mark.parametrize("seed", range(len(LAYOUTS)))
 @pytest.mark.parametrize("kind", [ProtonBackup, FilenBackup])
 def test_every_saved_version_stays_reachable(tmp_path, monkeypatch, kind, seed):
     monkeypatch.setattr(engine, "RETRY_SLEEP", 0.0)
     rng, serial = random.Random(seed), itertools.count()
-    nas, cloud, db = tmp_path / "nas", kind(rng), Database(tmp_path / "index.sqlite")
-    nas.mkdir()
-    (nas / "anker").write_text("anker")
-    src = Source("Doku", str(nas), "doku", id="job00001", require_mount=False, keep_days=0, cloud=cloud.info.id)
+    cloud, db = kind(rng), Database(tmp_path / "index.sqlite")
+    folders = [Folder(str(tmp_path / f"nas{n}"), name) for n, name in enumerate(LAYOUTS[seed])]
+    for folder in folders:
+        Path(folder.path).mkdir()
+        (Path(folder.path) / "anker").write_text("anker")
+    src = Source("Doku", folders[0].path, "doku", id="job00001", require_mount=False, keep_days=0, cloud=cloud.info.id,
+                 folder=folders[0].name, more=folders[1:])
     cfg, now = Config(sources=[src]), datetime(2026, 12, 1)
     target, fold = cloud_root(cfg, src), cloud.info.fold
     names = NAMES + (TWINS if cloud.info.folds_case else [])
@@ -105,7 +113,7 @@ def test_every_saved_version_stays_reachable(tmp_path, monkeypatch, kind, seed):
     cloud.put = put
     for round_ in range(8):
         for _ in range(rng.randrange(5)):
-            path, mtime = nas / rng.choice(names), 1.7e9 + rng.randrange(10**6)
+            path, mtime = Path(folders[rng.randrange(len(folders))].path if len(folders) > 1 else folders[0].path) / rng.choice(names), 1.7e9 + rng.randrange(10**6)
             if rng.random() < 0.7:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(rng.choice(["gleich", "", f"inhalt {next(serial)}"]))
@@ -131,7 +139,8 @@ def test_every_saved_version_stays_reachable(tmp_path, monkeypatch, kind, seed):
         assert not lost, f"Runde {round_}"
     # Was nie bestätigt wurde und auf dem NAS schon wieder weg ist, darf in der Cloud übrig bleiben.
     here, there = {}, mirror()
-    for p in nas.rglob("*"):
-        if p.is_file():
-            here.setdefault(fold(p.relative_to(nas).as_posix()), set()).add(p.read_text())
+    for folder in folders:
+        for p in Path(folder.path).rglob("*"):
+            if p.is_file():
+                here.setdefault(fold((Path(folder.name) / p.relative_to(folder.path)).as_posix()), set()).add(p.read_text())
     assert all(there.get(name) in texts for name, texts in here.items())

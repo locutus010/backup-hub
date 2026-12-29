@@ -44,6 +44,14 @@ def _derived_id(kind: str, name: str) -> str:
     return hashlib.sha1(f"{kind}:{name}".encode()).hexdigest()[:8]
 
 
+@dataclass(frozen=True)
+class Folder:
+    """Ein NAS-Ordner eines Backups und sein Platz im Ziel."""
+
+    path: str
+    name: str = ""  # Unterordner im Ordner des Jobs, steht seit dem Hinzufügen fest. "" = direkt darin
+
+
 @dataclass
 class Source:
     name: str
@@ -57,9 +65,28 @@ class Source:
     cloud: str = "proton"  # Schlüssel aus CLOUDS, nach dem Anlegen fest
     disk: str = ""  # Kennung der Platte, wenn cloud = "disk", ebenfalls fest
     disk_name: str = ""  # ihr Ordner unter /mnt/disks, nur zum Anzeigen
+    folder: str = ""  # Folder.name von local_path
+    more: list[Folder] = field(default_factory=list)  # weitere NAS-Ordner
 
     def __post_init__(self) -> None:
         self.id = self.id or _derived_id("backup", self.name)
+        self.more = [Folder(**f) if isinstance(f, dict) else f for f in self.more]
+
+    @property
+    def folders(self) -> list[Folder]:
+        return [Folder(self.local_path, self.folder), *self.more]
+
+    def folder_of(self, relpath: str) -> Folder | None:
+        """Zu welchem NAS-Ordner ein Pfad im Ziel gehört."""
+        first, slash, _ = relpath.partition("/")
+        places = {f.name: f for f in self.folders}
+        return slash and first and places.get(first) or places.get("")
+
+    def on_nas(self, relpath: str) -> Path:
+        folder = self.folder_of(relpath)
+        if folder is None:
+            raise KeyError(relpath)
+        return Path(folder.path) / (relpath[len(folder.name) + 1:] if folder.name else relpath)
 
 
 @dataclass
@@ -76,6 +103,9 @@ class SyncPair:
 
     def __post_init__(self) -> None:
         self.id = self.id or _derived_id("sync", self.name)
+
+    def on_nas(self, relpath: str) -> Path:
+        return Path(self.local_path) / relpath
 
 
 @dataclass
@@ -100,6 +130,10 @@ LISTS = {"backup": "sources", "sync": "sync", "photos": "photos"}  # Art des Job
 
 def kind(job: Job) -> str:
     return {Source: "backup", SyncPair: "sync", PhotoJob: "photos"}[type(job)]
+
+
+def nas_folders(job: Job) -> list[str]:
+    return [f.path for f in job.folders] if isinstance(job, Source) else [job.local_path]
 
 
 @dataclass(frozen=True)
@@ -168,10 +202,14 @@ def validate(cfg: Config) -> None:
     if len(names) != len(set(names)):
         raise ValueError("Quellen-Namen müssen eindeutig sein.")
     for s in cfg.sources:
-        if not s.name or not s.local_path or not s.remote_path.strip("/"):
+        if not s.name or not all(nas_folders(s)) or not s.remote_path.strip("/"):
             raise ValueError("Quelle unvollständig: Name, lokaler Pfad und Remote-Pfad sind Pflicht.")
         if not _plain(s.remote_path.strip("/")):
             raise ValueError(f"Cloud-Ordner ungültig: {s.remote_path}")
+        _no_overlap("NAS-Ordner", [os.path.normpath(path) + "/" for path in nas_folders(s)])
+        names = [f.name for f in s.folders]
+        if len({name.casefold() for name in names}) != len(names) or any(name and ("/" in name or not _plain(name)) for name in names):
+            raise ValueError(f"Die Unterordner von „{s.name}“ im Backup sind nicht eindeutig oder ungültig.")
     for cloud in CLOUDS:
         _check_cloud_path(cloud, cfg.roots(cloud).backups)
         _check_cloud_path(cloud, cfg.roots(cloud).archive)
@@ -256,7 +294,8 @@ def save(cfg: Config, path: Path | None = None) -> None:
             "archive_root": cfg.archive_root,
         },
         "filen": {"remote_root": cfg.filen.backups, "archive_root": cfg.filen.archive},
-        "sources": [asdict(s) for s in cfg.sources],
+        # Ohne weitere Ordner bleibt die Datei auch für ältere Versionen lesbar.
+        "sources": [{k: v for k, v in asdict(s).items() if v or k not in ("folder", "more")} for s in cfg.sources],
         "sync": [asdict(s) for s in cfg.sync],
         "photos": [asdict(p) for p in cfg.photos],
     }

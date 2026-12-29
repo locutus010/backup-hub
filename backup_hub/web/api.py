@@ -11,7 +11,7 @@ from typing import Callable, Iterator
 
 from backup_hub import browse, clis, config, disks
 from backup_hub.cloud import CLOUDS, ONLINE, AuthError, CliMissing, Cloud, CloudError, NotFoundError, TargetMissing, TargetProblem
-from backup_hub.config import Job, PhotoJob, Source, SyncPair
+from backup_hub.config import Job, PhotoJob, Source, SyncPair, nas_folders
 from backup_hub.diff import WORK_DIR
 from backup_hub.login import Connection, FilenLogin, ProtonLogin
 from backup_hub.photos import READ_ONLY
@@ -144,7 +144,9 @@ def status(r: Request):
 
 
 def _job(r: Request, old: Job | None = None) -> Job:
-    kind, name, local = r.text("kind"), r.text("name").strip(), r.text("local_path")
+    kind, name = r.text("kind"), r.text("name").strip()
+    rows = _folder_rows(r, old) if kind == "backup" else [(r.text("local_path"), None)]
+    local = rows[0][0]
     values = {"name": name, "local_path": local, "schedule": r.text("schedule"), "paused": r._typed("paused", bool)}
     if not name:
         raise ApiError(400, "Der Job braucht einen Namen.")
@@ -158,6 +160,8 @@ def _job(r: Request, old: Job | None = None) -> Job:
     if kind == "backup":
         if values["cloud"] == "disk":
             values |= _disk(r, old)
+        first, *more = r.app.service.arrange(rows, old if isinstance(old, Source) else None)
+        values |= {"local_path": first.path, "folder": first.name, "more": more}
         job: Job = Source(**values, keep_days=r._typed("keep_days", int))
     elif kind == "sync":
         if "trash_days" in r.body:
@@ -169,12 +173,24 @@ def _job(r: Request, old: Job | None = None) -> Job:
         job = PhotoJob(**values)
     else:
         raise ApiError(400, "Unbekannte Art von Job.")
-    if (not old or old.local_path != local) and os.path.isabs(local) and "\0" not in local \
-            and _inside_nas(local) and not os.path.isdir(local):
-        raise ApiError(400, f"Diesen NAS-Ordner gibt es nicht: {local}")
+    for path in set(nas_folders(job)) - set(nas_folders(old) if old else []):
+        if os.path.isabs(path) and "\0" not in path and _inside_nas(path) and not os.path.isdir(path):
+            raise ApiError(400, f"Diesen NAS-Ordner gibt es nicht: {path}")
     if kind == "photos" and os.path.isdir(local) and _inside_nas(local) and not os.access(local, os.W_OK):
         raise ApiError(400, READ_ONLY)
     return job
+
+
+def _folder_rows(r: Request, old: Job | None) -> list[tuple[str, str | None]]:
+    """Die NAS-Ordner eines Backups, je mit ihrem bisherigen Platz im Ziel. Neue Zeilen haben noch keinen."""
+    if "folders" not in r.body:  # nur der erste Ordner ist genannt
+        rest = [(f.path, f.name) for f in old.more] if isinstance(old, Source) else []
+        return [(r.text("local_path"), old.folder if isinstance(old, Source) else None), *rest]
+    rows = r._typed("folders", list)
+    if not rows or not all(isinstance(row, dict) and row.keys() == {"path", "name"} and isinstance(row["path"], str) and row["path"]
+                           and isinstance(row["name"], str | None) for row in rows):
+        raise ApiError(400, "Angabe fehlt oder ist ungültig: folders")
+    return [(row["path"], row["name"]) for row in rows]
 
 
 def _disk(r: Request, old: Job | None) -> dict:
@@ -351,7 +367,8 @@ def download(r: Request):
 @route("POST", "/api/jobs/<id>/restore")
 def restore(r: Request):
     version = None if r.body.get("version") is None else r._typed("version", int)
-    return {"path": _files(r, browse.restore, r.text("path"), version)}
+    path = _files(r, browse.restore, r.text("path"), version)
+    return {"path": path, "place": str(load_config().job(r.params["id"]).on_nas(path))}
 
 
 @route("GET", "/api/jobs/<id>/trash")
@@ -377,7 +394,7 @@ def _inside_nas(path: str) -> bool:
 
 
 @route("GET", "/api/folders/nas")
-def nas_folders(r: Request):
+def browse_nas(r: Request):
     root = os.path.normpath(os.environ["BACKUP_HUB_NAS_ROOT"])
     path = r.query.get("path") or root
     if "\0" in path or os.path.normpath(path) != path or not (path == root or path.startswith(root + "/")) \

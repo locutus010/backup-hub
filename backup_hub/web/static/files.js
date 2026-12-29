@@ -95,7 +95,7 @@ export function filesView(main, { rest }) {
           backup && action("Wiederherstellen", async () => {
             tell(`Wird ${from()} geholt …`);
             const answer = await api("POST", `/api/jobs/${job.id}/restore`, { path: full, version: version.id });
-            tell(`Liegt jetzt auf dem NAS: ${job.local_path}/${answer.path}`);
+            tell(`Liegt jetzt auf dem NAS: ${answer.place}`);
           }, (text) => tell(text, "error"))));
     };
     side.replaceChildren(h("h2", { class: "break" }, name), result, h("ol", { class: "timeline" }, versions.map(item)),

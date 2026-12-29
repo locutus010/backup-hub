@@ -1,9 +1,9 @@
 // Formular für einen Job, mit Ordnerauswahl.
-import { action, api, cloudPath, field, h, options, size } from "./ui.js";
+import { action, api, cloudPath, field, h, icon, nasFolders, options, size } from "./ui.js";
 
 const DAYS = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
 
-function folderPicker(input, address, label) {
+function folderPicker(input, address, label, extra) {
   const panel = h("div", { class: "picker", hidden: true });
   const button = h("button", { type: "button", "aria-expanded": "false", "aria-label": `${label} auswählen` }, "Auswählen");
   const open = async (path) => {
@@ -35,7 +35,46 @@ function folderPicker(input, address, label) {
     else open(input.value);
   };
   button.addEventListener("click", toggle);
-  return h("div", {}, h("div", { class: "with-button" }, input, button), panel);
+  return h("div", {}, h("div", { class: "with-button" }, input, button, extra), panel);
+}
+
+let rowIds = 0;
+
+// Die NAS-Ordner eines Jobs. Ein Backup kann mehrere haben, die anderen Arten nutzen nur die erste Zeile.
+function folderList(folders, placeholder, changed) {
+  const rows = [];
+  const label = h("label", {}, "Ordner auf dem NAS");
+  const list = h("ul", { class: "folders" });
+  const hint = h("p", { class: "hint", id: `ordner-hinweis-${++rowIds}`, "aria-live": "polite" });
+  const add = h("button", { type: "button", class: "plain", onclick: () => { append({ path: "", name: null }).input.focus(); changed(); } }, icon("add"), "Weiterer Ordner");
+  const append = ({ path, name }) => {
+    const input = h("input", { value: path, required: true, spellcheck: "false", placeholder, id: `ordner-${++rowIds}`, "aria-describedby": hint.id });
+    const remove = h("button", { type: "button", class: "icon", title: "Ordner entfernen", onclick: () => {
+      rows.splice(rows.indexOf(row), 1);
+      row.el.remove();
+      changed();
+      add.focus();
+    } }, icon("trash"));
+    const row = { input, name, remove, el: h("li", {}, folderPicker(input, () => "nas?", "Ordner auf dem NAS", remove)) };
+    rows.push(row);
+    list.append(row.el);
+    return row;
+  };
+  folders.forEach(append);
+  const show = (several, text) => {
+    add.hidden = !several;
+    label.htmlFor = rows[0].input.id;
+    rows.forEach((row, i) => {
+      row.el.hidden = row.input.disabled = i > 0 && !several;
+      row.remove.hidden = !several || rows.length < 2;
+      if (i) row.input.setAttribute("aria-label", `Ordner ${i + 1} auf dem NAS`);
+      else row.input.removeAttribute("aria-label");
+      row.remove.setAttribute("aria-label", `Ordner ${i + 1} entfernen`);
+    });
+    if (hint.textContent !== text) hint.textContent = text;
+  };
+  return { el: h("div", { class: "field" }, label, list, add, hint), show,
+    value: () => rows.map((row) => ({ path: row.input.value.trim(), name: row.name })) };
 }
 
 // job = null legt einen neuen an. done(gespeicherterJob | null) schließt das Formular.
@@ -53,7 +92,7 @@ export function jobForm(job, settings, { clouds, disks }, done) {
   const album = ids.find((id) => settings.clouds[id].photos);  // der Anbieter mit einer Foto-Zeitleiste
   const kind = options(h("select"), [["backup", "Backup mit alten Versionen"], ["sync", "Sync in beide Richtungen"],
     ["photos", `Fotos aus ${settings.clouds[album]?.label} laden`]], values.kind);
-  const local = h("input", { value: values.local_path, required: true, spellcheck: "false", placeholder: `${settings.nas_root}/…` });
+  const local = folderList(isNew ? [{ path: "", name: null }] : nasFolders(values), `${settings.nas_root}/…`, () => refresh());
   const remote = h("input", { value: values.remote_path, required: true, spellcheck: "false" });
   const repeat = options(h("select"), [["hourly", "Stündlich"], ["daily", "Täglich"], ["weekly", "Wöchentlich"], ["connect", "Bei jedem Anschließen"], ["manual", "Nur von Hand"]], often);
   const disk = h("select");
@@ -68,7 +107,6 @@ export function jobForm(job, settings, { clouds, disks }, done) {
   const remoteField = field("Ordner in der Cloud", remote, "", folderPicker(remote, () => `cloud?cloud=${cloud.value}&`, "Ordner in der Cloud"));
   const cloudButton = remoteField.querySelector("button");
   const cloudField = field("Ziel", cloud, "");
-  const localField = field("Ordner auf dem NAS", local, "", folderPicker(local, () => "nas?", "Ordner auf dem NAS"));
   const diskField = field("Platte", disk, "");
   const remoteLabel = remoteField.querySelector("label");
   const dayField = field("Wochentag", weekday);
@@ -102,7 +140,12 @@ export function jobForm(job, settings, { clouds, disks }, done) {
     kind.querySelector('[value="sync"]').disabled = onDisk;
     kind.querySelector('[value="photos"]').hidden = kind.querySelector('[value="photos"]').disabled = cloud.value !== album;
     cloudField.querySelector("label").textContent = photos ? "Quelle" : "Ziel";
-    localField.querySelector(".hint").textContent = photos ? "Darin entstehen Ordner nach Aufnahmedatum, etwa 2026/2026-12. Er muss beschreibbar sein." : "";
+    const folders = local.value();
+    const several = backup && folders.length > 1;
+    // Der Ordner direkt im Job-Ordner darf umziehen, jeder andere Pfad ist ein neuer Ordner.
+    const dropped = isNew ? [] : nasFolders(values).filter((old) => !folders.some((f) => f.path === old.path || (old.name === "" && f.name === "")));
+    local.show(backup, photos ? "Darin entstehen Ordner nach Aufnahmedatum, etwa 2026/2026-12. Er muss beschreibbar sein."
+      : dropped.length ? `Nach dem Speichern nicht mehr gesichert: ${dropped.map((f) => f.path).join(", ")}. Was davon schon im Backup liegt, bleibt dort.` : "");
     remoteField.hidden = remote.disabled = photos;
     repeat.querySelector('[value="connect"]').hidden = repeat.querySelector('[value="connect"]').disabled = !onDisk;
     diskField.hidden = !onDisk;
@@ -121,7 +164,8 @@ export function jobForm(job, settings, { clouds, disks }, done) {
     const moved = !isNew && remote.value !== values.remote_path;
     remoteField.querySelector(".hint").textContent = moved
       ? "Neuer Ordner: Der Job beginnt dort von vorn, die bisherigen Dateien bleiben am alten Ort."
-      : backup ? `Liegt dort unter ${cloudPath(provider, provider.remote_root)}/${remote.value || "…"}` : `Beginnt mit ${top}`;
+      : backup ? `Liegt dort unter ${cloudPath(provider, provider.remote_root)}/${remote.value || "…"}${!several ? ""
+        : folders.some((f) => f.name === "") ? ", jeder weitere Ordner in einem eigenen Unterordner" : ", jeder Ordner in einem eigenen Unterordner"}` : `Beginnt mit ${top}`;
     cloudButton.hidden = backup;
     if (backup) remoteField.querySelector(".picker").hidden = true;
     keepField.hidden = !backup;
@@ -164,7 +208,7 @@ export function jobForm(job, settings, { clouds, disks }, done) {
   const form = h("form", { class: "panel" },
     h("h2", {}, isNew ? "Neuer Job" : `${values.name} bearbeiten`),
     h("div", { class: "fields" }, field("Name", name), isNew && cloudField, isNew && diskField, isNew && field("Art", kind)),
-    h("div", { class: "fields" }, localField, remoteField),
+    h("div", { class: "fields" }, local.el, remoteField),
     h("div", { class: "fields" }, field("Wie oft", repeat), dayField, timeField, keepField, trashField),
     !isNew && h("p", {}, h("label", { class: "check" }, paused, "Zeitplan pausieren")),
     h("p", {}), summary, problem, confirm, h("p", {}),
@@ -178,7 +222,8 @@ export function jobForm(job, settings, { clouds, disks }, done) {
     problem.hidden = true;
     const schedule = { hourly: "hourly", manual: "manual", connect: "connect", daily: `daily ${time.value}`,
       weekly: `weekly ${weekday.value} ${time.value}` }[repeat.value];
-    const body = { kind: kind.value, name: name.value, local_path: local.value.trim(), schedule, paused: paused.checked, cloud: cloud.value,
+    const body = { kind: kind.value, name: name.value, schedule, paused: paused.checked, cloud: cloud.value,
+      ...(kind.value === "backup" ? { folders: local.value() } : { local_path: local.value()[0].path }),
       ...(kind.value !== "photos" && { remote_path: remote.value.trim() }),
       ...{ sync: { trash_days: Number(trash.value) }, backup: { keep_days: Number(keep.value) } }[kind.value] };
     try {

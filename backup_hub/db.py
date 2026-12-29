@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from backup_hub.config import Folder
 from backup_hub.diff import FileStat
 
 SCHEMA = """
@@ -58,6 +59,12 @@ CREATE TABLE IF NOT EXISTS sync_files (
     sha1 TEXT NOT NULL,
     remote_mark TEXT NOT NULL,
     PRIMARY KEY (pair, relpath)
+);
+CREATE TABLE IF NOT EXISTS left_folders (
+    job TEXT NOT NULL,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (job, name)
 );
 CREATE TABLE IF NOT EXISTS photos (
     job TEXT NOT NULL,
@@ -209,6 +216,23 @@ class Database:
         )
         self.conn.commit()
 
+    def left_folders(self, job: str) -> list[Folder]:
+        """Ordner, die nicht mehr zum Job gehören, deren Dateien aber noch im Backup liegen. Ohne Pfad ist nur der Name belegt."""
+        return [Folder(r["path"], r["name"]) for r in
+                self.conn.execute("SELECT path, name FROM left_folders WHERE job = ? ORDER BY name", (job,))]
+
+    def leave_folder(self, job: str, source: str, folder: Folder, relpaths: list[str]) -> None:
+        """Der Index vergisst diese Dateien. Kommt der Ordner zurück, zählt dann, was wirklich noch im Backup liegt."""
+        names = {rp.split("/")[0] for rp in relpaths} if not folder.name else set()
+        with self.conn:
+            self.conn.executemany("DELETE FROM files WHERE source = ? AND relpath = ?", [(source, rp) for rp in relpaths])
+            self.conn.executemany("INSERT OR REPLACE INTO left_folders (job, name, path) VALUES (?, ?, ?)",
+                                  [(job, folder.name, folder.path), *((job, name, "") for name in names)])
+
+    def take_folder(self, job: str, name: str) -> None:
+        """Der Ordner gehört wieder zum Job. Mit dem ersten kommen auch die Namen zurück, die nur seinetwegen belegt waren."""
+        self._write("DELETE FROM left_folders WHERE job = ? AND (name = ? OR (? = '' AND path = ''))", (job, name, name))
+
     def start_run(self, log_path: str, mode: str = "backup", job: str = "") -> int:
         cur = self.conn.execute(
             "INSERT INTO runs (started_at, status, log_path, mode, job) VALUES (?, 'running', ?, ?, ?)",
@@ -308,6 +332,7 @@ class Database:
         """Vergisst den Zeitplan und was von den Fotos schon da ist. Läufe und Versionen bleiben auffindbar."""
         self._write("DELETE FROM plan_state WHERE job = ?", (job,))
         self._write("DELETE FROM photos WHERE job = ?", (job,))
+        self._write("DELETE FROM left_folders WHERE job = ?", (job,))
 
 
 class AlreadyRunning(RuntimeError):

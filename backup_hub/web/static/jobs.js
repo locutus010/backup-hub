@@ -1,7 +1,7 @@
 // Übersicht: Zustand in einem Satz, je Job eine Zeile mit den letzten Tagen, dem letzten und dem nächsten Lauf.
 import { setupBox } from "./cloud.js";
 import { jobForm } from "./form.js";
-import { action, api, cloudPath, count, h, icon, onDisk, outcome, target, upper, when } from "./ui.js";
+import { action, api, cloudPath, count, h, icon, nasFolders, onDisk, outcome, target, upper, when } from "./ui.js";
 
 const names = (jobs) => new Intl.ListFormat("de-DE").format(jobs.map((job) => job.name));
 
@@ -164,6 +164,7 @@ export function jobsView(main, { refresh }) {
     const look = job.kind === "sync" ? "sync" : "backup";  // die Farbe sagt: eine Richtung oder beide
     const provider = settings?.clouds[job.cloud];
     const cloud = onDisk(job) ? `${job.disk_name}/backup-hub/aktuell/${job.remote_path}` : photos ? `Fotos aus ${target(job, status.clouds)}` : !provider ? job.remote_path : cloudPath(provider, backup ? `${provider.remote_root}/${job.remote_path}` : job.remote_path);
+    const folders = nasFolders(job).map((folder) => folder.path);
     const idle = job.state === "idle";
     const { progress, check } = job;
     const [text, tone] = job.last_run ? outcome(job.last_run) : ["Noch nie gelaufen", ""];
@@ -188,7 +189,9 @@ export function jobsView(main, { refresh }) {
     return h("li", { "data-job": job.id, class: job.paused ? "paused" : "" },
       h("div", { class: "job" },
         h("div", { class: "who" }, h("h2", { class: "break" }, job.name),
-          h("p", { class: "path small", title: `${job.local_path} ${photos ? "←" : backup ? "→" : "↔"} ${cloud}` }, h("span", { class: "soft break" }, job.local_path),
+          h("p", { class: "path small", title: `${folders.join(", ")} ${photos ? "←" : backup ? "→" : "↔"} ${cloud}` }, h("span", { class: "soft break" }, folders[0]),
+            folders.length > 1 && h("span", { class: "soft others" }, h("span", { "aria-hidden": "true" }, `+${folders.length - 1}`),
+              h("span", { class: "sr" }, `und ${count(folders.length - 1, "weiterer Ordner", "weitere Ordner")}`)),
             h("span", { class: `way ${look}` }, icon(photos ? "left" : backup ? "right" : "both"),
               h("span", { class: "sr" }, photos ? "Fotos aus" : backup ? "Backup nach" : "Sync mit"), h("span", { class: "soft" }, target(job, status.clouds))))),
         history(job), now,

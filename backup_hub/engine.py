@@ -10,7 +10,7 @@ from typing import Callable
 
 from backup_hub.cloud import (AuthError, Cancelled, CliMissing, Cloud, CloudError, Node, NotFoundError,
                               TargetProblem, UnsupportedNameError)
-from backup_hub.config import Config, Source
+from backup_hub.config import Config, Folder, Source, nas_folders
 from backup_hub.db import Database
 from backup_hub.diff import ARCHIVE_FORMAT, FileStat, archive_dir, compute_diff, file_sha1, scan_source
 
@@ -54,10 +54,11 @@ def is_mounted(path: str) -> bool:
 
 def _check_sources(cfg: Config) -> str | None:
     for src in cfg.sources:
-        if not os.path.isdir(src.local_path):
-            return f"Quelle fehlt: {src.local_path}"
-        if src.require_mount and not is_mounted(src.local_path):
-            return f"Mount fehlt: {src.local_path}"
+        for path in nas_folders(src):
+            if not os.path.isdir(path):
+                return f"Quelle fehlt: {path}"
+            if src.require_mount and not is_mounted(path):
+                return f"Mount fehlt: {path}"
     return None
 
 
@@ -132,7 +133,7 @@ class _Upload:
 
     @property
     def local(self) -> Path:
-        return Path(self.src.local_path) / self.relpath
+        return self.src.on_nas(self.relpath)
 
 
 def _name_problem(client: Cloud, up: _Upload) -> str | None:
@@ -174,14 +175,18 @@ def run_backup(cfg: Config, db: Database, client: Cloud, log: logging.Logger,
     deletions: list[_Gone] = []
     uploads: list[_Upload] = []
     twins: dict[str, str] = {}
+    clashes: list[str] = []
     for src in cfg.sources:
+        indexed, left = db.entries(index_key(cfg, src)), {f.name for f in db.left_folders(src.id)}
         try:
-            local = scan_source(Path(src.local_path))
+            local, hidden = _scan(client, src, {src.folder_of(rp) for rp in indexed})
         except OSError as exc:
             return RunResult("failed", f"Quelle nicht lesbar: {exc}")
-        indexed = db.entries(index_key(cfg, src))
-        if indexed and not local:
-            return RunResult("failed", f"Quelle ist leer, Abbruch zur Sicherheit: {src.local_path}")
+        except _Empty as exc:
+            return RunResult("failed", f"Quelle ist leer, Abbruch zur Sicherheit: {exc}")
+        clashes += hidden
+        # Was zu keinem Ordner des Jobs mehr gehört, ist nicht gelöscht. Es bleibt im Backup liegen.
+        indexed = {rp: st for rp, st in indexed.items() if rp in local or src.folder_of(rp) and rp.split("/")[0] not in left}
         try:
             there = client.inventory(cloud_root(cfg, src))
         except Cancelled:
@@ -204,17 +209,43 @@ def run_backup(cfg: Config, db: Database, client: Cloud, log: logging.Logger,
         log.error("Übersprungen: %s unterscheidet sich nur in Groß- und Kleinschreibung von %s. Für %s ist das derselbe "
                   "Name, bitte umbenennen.", _printable(rp), _printable(kept), client.info.label)
 
+    for name in sorted({rp.split("/")[0] for rp in clashes}):
+        log.error("Übersprungen: %s, denn im Backup liegt unter diesem Namen schon ein anderer Ordner des Jobs. Bitte umbenennen.",
+                  _printable(name))
+
     if dry_run:
         words = {"new": "kopieren" if client.info.local else "hochladen", "changed": "neue Version"}
         planned = [("ins Archiv", g.relpath) for g in deletions] + [(words[u.kind], u.relpath) for u in uploads]
-        planned += [("übersprungen", rp) for rp in twins]
+        planned += [("übersprungen", rp) for rp in [*twins, *clashes]]
         for action, rp in planned:
             log.info("%s: %s", action, _printable(rp))
         return RunResult(message=f"Probelauf: {len(planned)} Aktion(en), nichts geändert.",
                          planned=[(action, _printable(rp)) for action, rp in planned])
     run = _Run(cfg, db, client, log, on_progress, now or datetime.now())
-    run.result.failed = len(twins)
+    run.result.failed = len(twins) + len(clashes)
     return run.execute(deletions, uploads)
+
+
+class _Empty(Exception):
+    pass
+
+
+def _scan(client: Cloud, src: Source, known: set[Folder | None]) -> tuple[dict[str, FileStat], list[str]]:
+    """Alle Dateien des Jobs unter ihrem Pfad im Ziel, und die, deren Platz schon einem anderen Ordner gehört."""
+    fold, files, hidden = client.info.fold, {}, []
+    names = {fold(f.name) for f in src.folders if f.name}
+    for folder in src.folders:
+        found = scan_source(Path(folder.path))
+        if folder in known and not found:
+            raise _Empty(folder.path)
+        for rp, st in sorted(found.items()):
+            if folder.name:
+                files[f"{folder.name}/{rp}"] = st
+            elif fold(rp.split("/")[0]) in names:
+                hidden.append(rp)
+            else:
+                files[rp] = st
+    return files, hidden
 
 
 def _case_twins(client: Cloud, local: dict[str, FileStat], indexed: dict[str, FileStat]) -> dict[str, str]:

@@ -109,7 +109,7 @@ input[type=checkbox] { width: 1.15rem; min-height: 1.15rem; accent-color: var(--
 .jobs h2 { font-size: 1rem; line-height: 1.4; }
 .jobs .panel { border: 0; padding: .25rem 0; }
 .path { display: flex; align-items: center; gap: .45rem; white-space: nowrap; }
-.path > :first-child { overflow: hidden; text-overflow: ellipsis; min-width: 2rem; }
+.path > :first-child { overflow: hidden; text-overflow: ellipsis; min-width: 2rem; } .path > .others { flex: none; }
 .way { display: inline-flex; align-items: center; gap: .45rem; flex: none; } .way svg { width: 1.05rem; height: 1.05rem; } .way.backup { color: var(--backup); } .way.sync { color: var(--sync); }
 .days { display: flex; align-items: flex-end; justify-content: space-between; width: 9.25rem; height: 1.5rem; border-radius: .2rem; }
 .days span { width: .375rem; border-radius: 1.5px; height: 3px; background: var(--edge); }
@@ -143,6 +143,7 @@ details ul { max-height: 18rem; overflow: auto; padding: .25rem 0 .25rem 1.1rem;
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 1rem; margin: 1rem 0; align-items: start; }
 .field > label { display: block; color: var(--soft); font-size: .9375rem; margin-bottom: .25rem; }
 .field .hint { font-size: .875rem; color: var(--soft); margin-top: .3rem; overflow-wrap: anywhere; }
+.folders li + li { margin-top: .5rem; } .folders .icon { flex: none; } .folders .icon svg { stroke-width: 1.4; } .field > button.plain { margin-top: .4rem; }
 .with-button { display: flex; gap: .4rem; } .with-button input { min-width: 0; }
 .check { display: flex; align-items: center; gap: .6rem; }
 .picker { border: 1px solid var(--line); border-radius: .5rem; margin-top: .5rem; padding: .5rem; }

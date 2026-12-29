@@ -25,6 +25,7 @@ const PATHS = {
   idle: "M4 8h8",
   add: "M8 3.5v9M3.5 8h9",
   open: "M6 4l4 4-4 4",
+  trash: "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M6.8 7v3.5M9.2 7v3.5",
   both: "M2 5.5h11M10.5 3l2.5 2.5M14 10.5H3M5.5 13L3 10.5",
   right: "M2 8h12M10.5 4.5L14 8l-3.5 3.5",
   left: "M14 8H2M5.5 4.5L2 8l3.5 3.5",
@@ -127,6 +128,9 @@ export function size(bytes) {
 }
 
 export const upper = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+// Alle NAS-Ordner eines Jobs, nur ein Backup kann mehrere haben.
+export const nasFolders = (job) => [{ path: job.local_path, name: job.folder ?? "" }, ...(job.more ?? [])];
 
 // Wohin ein Job sichert.
 export const onDisk = (job) => job.cloud === "disk";

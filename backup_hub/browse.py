@@ -167,8 +167,17 @@ def restore(cfg: Config, job: Job, db: Database, client: Cloud, relpath: str, ve
     safe_relpath(relpath)
     old = _version(db, job, relpath, version)
     moment = datetime.fromisoformat(old.saved_at or old.replaced_at).astimezone() if old else None
-    root = _writable_root(job)
-    _parent(root, relpath)
+    prefix, inside = "", relpath
+    if isinstance(job, Source):
+        place = job.folder_of(relpath)
+        if place is None or relpath.split("/")[0] in {f.name for f in db.left_folders(job.id) if f.path}:
+            raise ValueError("Der NAS-Ordner dieser Datei gehört nicht mehr zum Job. Lade sie stattdessen herunter.")
+        if place.name:
+            prefix, inside = f"{place.name}/", relpath[len(place.name) + 1:]
+        root = _writable_root(job, place.path)
+    else:
+        root = _writable_root(job, job.local_path)
+    _parent(root, inside)
     try:
         work = _work(root)
         for leftover in work.glob("restore-*"):  # von einem harten Abbruch
@@ -177,7 +186,7 @@ def restore(cfg: Config, job: Job, db: Database, client: Cloud, relpath: str, ve
         with tempfile.TemporaryDirectory(dir=work, prefix="restore-") as tmp:
             source = fetch(cfg, job, db, client, relpath, version, Path(tmp))
             stamp = moment or datetime.fromtimestamp(source.stat().st_mtime)
-            return _place(root, source, relpath, f"{stamp:%Y-%m-%d %H-%M}")
+            return prefix + _place(root, source, inside, f"{stamp:%Y-%m-%d %H-%M}")
     except OSError as exc:
         raise _explained(exc)
 
@@ -198,7 +207,7 @@ def put_back(job: SyncPair, stamp: str, relpath: str) -> str:
     safe_relpath(relpath)
     if not _is_stamp(stamp):
         raise NotAllowed("Ungültiger Zeitpunkt.")
-    root = _writable_root(job)
+    root = _writable_root(job, job.local_path)
     folder = root / WORK_DIR / TRASH / stamp
     source = folder / relpath
     if os.path.realpath(source.parent) != os.path.join(os.path.realpath(root), source.parent.relative_to(root)):
@@ -218,9 +227,9 @@ def _is_stamp(name: str) -> bool:
         return False
 
 
-def _writable_root(job: Job) -> Path:
-    root = Path(job.local_path)
-    if not root.is_dir() or job.require_mount and not engine.is_mounted(job.local_path):
+def _writable_root(job: Job, path: str) -> Path:
+    root = Path(path)
+    if not root.is_dir() or job.require_mount and not engine.is_mounted(path):
         raise ValueError("Der NAS-Ordner ist nicht eingebunden.")
     return root
 

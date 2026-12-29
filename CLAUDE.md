@@ -35,6 +35,7 @@ BACKUP_HUB_NAS_ROOT=/mnt/nas uv run backup-hub web   # Oberfläche auf http://12
 Backup (`plans/2026-07-12-protonback.md`), Sync (`plans/2026-12-23-sync.md`) und Weboberfläche
 (`plans/2026-12-23-web.md`, Design `specs/2026-12-23-web-design.md`) sind gebaut, alles unter `docs/superpowers/`.
 Backup auf eine Festplatte: Design `specs/2026-12-28-festplatte-design.md`. Fotos aus Proton Drive laden: `specs/2026-12-29-fotos-design.md`.
+Mehrere NAS-Ordner je Backup: `specs/2026-12-29-mehrere-ordner-design.md`.
 Filen als zweiter Anbieter und CLIs außerhalb des Images: `plans/2026-12-25-filen.md`, Design `specs/2026-12-25-filen-design.md`.
 Die früher geplante Terminal-Oberfläche und der systemd-Timer sind entfallen, die Weboberfläche ersetzt beide.
 Backup, Sync und Weboberfläche sind am echten Proton-Konto getestet, Backup und Sync auch am echten Filen-Konto (nur in
@@ -78,7 +79,7 @@ Gemeinsamer Zustand außerhalb des Codes:
 | Ablage | Pfad | Zweck |
 |---|---|---|
 | Config | `~/.config/backup-hub/config.toml` | Jobs mit Zeitplan und Aufbewahrung; daneben `auth.json` (Passwort-Hash, Sitzungen) |
-| Index | `~/.local/state/backup-hub/index.sqlite` | Tabelle `files` (Größe + mtime pro Datei) für schnelle Diffs, `runs` für Historie, `versions` für alte Fassungen, `plan_state` für Termine, `photos` für geladene Fotos |
+| Index | `~/.local/state/backup-hub/index.sqlite` | Tabelle `files` (Größe + mtime pro Datei) für schnelle Diffs, `runs` für Historie, `versions` für alte Fassungen, `plan_state` für Termine, `photos` für geladene Fotos, `left_folders` für entfernte Ordner |
 | CLIs | `<config>/cli/<cloud>/<version>/`, Symlink `aktiv` | Von Backup Hub geladen. `PROTON_DRIVE_CLI`/`FILEN_CLI` gehen vor, PATH kommt danach |
 | Filen-Anmeldung | `$FILEN_CLI_DATA_DIR/.filen-cli-auth-config` | im Container `/config/filen`, Rechte 0600, ohne Passwort |
 | Logs | `~/.local/state/backup-hub/logs/run-<ts>.log` | ein Log pro Lauf, die Oberfläche liest mit |
@@ -123,6 +124,8 @@ nur nach nachweislich gelungener Aktion geschrieben, denn aus ihm folgen später
   umbenannt, nie überschrieben. Alle Backup-Läufe gleichen vorher mit `inventory` ab, was wirklich auf der Platte ist.
 - **Fotos: nur in eine Richtung.** `ProtonPhotos` darf nur die Befehle in `proton.READING` aufrufen. Auf dem NAS kommt nur etwas dazu, nichts wird
   überschrieben oder gelöscht (`photos.py`, auch gegen `tests/test_photos_random.py` prüfen).
+- **Mehrere Ordner je Backup:** Pfade beginnen mit `Folder.name`, der sich nie ändert; auf das NAS übersetzt nur `Source.on_nas`. Ein entfernter
+  Ordner ist nicht gelöscht: Der Index vergisst ihn, im Backup bleibt alles (`service._change_folders`, `tests/test_folders_random.py`).
 - **Umgezogene Fassungen zuerst eintragen** (`engine._keep_old`): Ein Fehler kann den Lauf beenden, sie wären sonst nirgends verzeichnet.
 - **Tests brauchen nie ein echtes Konto und kein Internet.** Die CLIs werden durch die ausführbaren Fake-Skripte
   `tests/fakes/proton-drive` und `tests/fakes/filen` ersetzt (Remote-Zustand als JSON in `$FAKE_REMOTE` und `$FAKE_FILEN`).

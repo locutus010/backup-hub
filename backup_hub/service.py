@@ -12,9 +12,10 @@ from typing import Callable
 
 from backup_hub import config, disks, schedule
 from backup_hub.cloud import Cancelled
-from backup_hub.config import Config, Job, Roots, Source, kind
+from backup_hub.config import Config, Folder, Job, Roots, Source, kind, nas_folders
 from backup_hub.db import AlreadyRunning, Database, PlanState, RunLock, RunRow
-from backup_hub.engine import Progress
+from backup_hub.engine import Progress, index_key
+from backup_hub.folders import arrange, entries
 from backup_hub.disks import Disk
 from backup_hub.providers import client_for
 from backup_hub.runner import LOCKS, execute_job
@@ -303,14 +304,42 @@ class Service:
                 raise ValueError("Die Cloud eines Jobs lässt sich nicht ändern. Leg dafür einen neuen an.")
             if not new and isinstance(job, Source) and cfg.job(job.id).disk != job.disk:
                 raise ValueError("Die Platte eines Jobs lässt sich nicht ändern. Leg dafür einen neuen an.")
+            old = None if new else cfg.job(job.id)
             jobs = cfg.of_kind(kind(job))
             if new:
                 jobs.append(job)
             else:
                 jobs[[j.id for j in jobs].index(job.id)] = job
+            if isinstance(old, Source):
+                config.validate(cfg)
+                self._change_folders(cfg, old, job)
             config.save(cfg)
         self.tick()
         return job
+
+    def arrange(self, wanted: list[tuple[str, str | None]], old: Source | None) -> list[Folder]:
+        """Gibt den NAS-Ordnern eines Backups ihren Platz im Ziel. wanted: Pfad und bisheriger Name, None = neu."""
+        if not old:
+            return arrange(wanted, [], [], set())
+        with closing(open_db()) as db:
+            taken = {rp.split("/")[0] for rp in db.entries(index_key(load_config(), old))}
+            for folder in old.folders:
+                if not folder.name:
+                    taken |= entries(folder.path)
+            return arrange(wanted, old.folders, db.left_folders(old.id), taken)
+
+    def _change_folders(self, cfg: Config, old: Source, job: Source) -> None:
+        before, now = {f.name: f for f in old.folders}, {f.name: f for f in job.folders}
+        if before.keys() == now.keys():
+            return
+        if self._order(job.id):
+            raise Busy(f"„{old.name}“ läuft oder wartet gerade. Ändere die Ordner, wenn er fertig ist.")
+        with closing(open_db()) as db:
+            key = index_key(cfg, old)
+            for name in before.keys() - now.keys():
+                db.leave_folder(job.id, key, before[name], [rp for rp in db.entries(key) if old.folder_of(rp) == before[name]])
+            for name in now.keys() - before.keys():
+                db.take_folder(job.id, name)
 
     def delete_job(self, job_id: str) -> None:
         with self._cond:
@@ -428,6 +457,5 @@ def load_config() -> Config:
 
 def _check_folder(job: Job) -> None:
     root = os.environ.get("BACKUP_HUB_NAS_ROOT", "").rstrip("/")
-    path = os.path.normpath(job.local_path)
-    if root and not path.startswith(root + "/"):
+    if root and not all(os.path.normpath(path).startswith(root + "/") for path in nas_folders(job)):
         raise ValueError(f"Der NAS-Ordner muss unter {root} liegen.")

@@ -807,3 +807,32 @@ def test_photo_job_needs_the_right_cloud_and_a_writable_folder(web, nas, remote)
 def test_clouds_say_who_has_photos(web):
     found = web("GET", "/api/clouds")[1]
     assert (found["proton"]["photos"], found["filen"]["photos"]) == (True, False)
+
+
+def test_backup_with_several_folders(web, nas, remote):
+    (nas / "b" / "doku").mkdir(parents=True), (nas / "b" / "doku" / "b.txt").write_text("b")
+    rows = lambda *names: [{"path": str(nas / path), "name": name} for path, name in names]
+    made = web("POST", "/api/jobs", job(nas, folders=rows(("doku", None), ("b/doku", None)), schedule="daily 03:00"))[1]
+    assert (made["local_path"], made["folder"], made["more"]) == (str(nas / "doku"), "doku", [{"path": str(nas / "b" / "doku"), "name": "doku (2)"}])
+    web("POST", f"/api/jobs/{made['id']}/run"), idle(web)
+    assert "/my-files/backup/nas/doku/doku (2)/b.txt" in remote.files
+    (nas / "b" / "doku" / "b.txt").unlink()
+    code, answer = web("POST", f"/api/jobs/{made['id']}/restore", {"path": "doku (2)/b.txt"})
+    assert (code, answer["place"]) == (200, str(nas / "b" / "doku" / "b.txt")) and (nas / "b" / "doku" / "b.txt").read_text() == "b"
+    code, changed = web("PUT", f"/api/jobs/{made['id']}", job(nas, folders=rows(("b/doku", "doku (2)"))))
+    assert (code, changed["folder"], changed["more"]) == (200, "doku (2)", [])
+    # Ohne „folders" gilt local_path für den ersten Ordner, die übrigen bleiben.
+    code, same = web("PUT", f"/api/jobs/{made['id']}", job(nas, name="Neu", local_path=str(nas / "b" / "doku")))
+    assert (code, same["folder"], same["name"]) == (200, "doku (2)", "Neu")
+
+
+@pytest.mark.parametrize("folders, text", [
+    ([], "folders"), ("x", "folders"), ([{"path": 5, "name": None}], "folders"), ([{"path": "", "name": None}], "folders"), ([{"path": "/etc"}], "folders"),
+    ([{"path": "/etc", "name": None}], "liegen"), ([{"path": "NAS/doku", "name": None}, {"path": "NAS/fehlt", "name": None}], "gibt es nicht"),
+    ([{"path": "NAS/doku", "name": None}, {"path": "NAS/doku/tief", "name": None}], "überschneiden"),
+])
+def test_bad_folders_are_explained(web, nas, folders, text):
+    folders = json.loads(json.dumps(folders).replace("NAS", str(nas)))
+    code, answer = web("POST", "/api/jobs", job(nas, folders=folders))
+    assert code == 400 and text in answer["error"]
+    assert config.load().jobs == []
