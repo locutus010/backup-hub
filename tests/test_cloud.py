@@ -45,7 +45,7 @@ def test_nodes_stop_when_cancelled(remote):
         client.nodes("/my-files")
 
 
-@pytest.mark.parametrize("name", ["engine", "syncer", "trees", "browse", "reconcile", "runner"])
+@pytest.mark.parametrize("name", ["engine", "syncer", "trees", "browse", "reconcile", "runner", "photos"])
 def test_core_does_not_know_providers(name):
     code = (Path(backup_hub.__file__).parent / f"{name}.py").read_text()
     assert not re.search(r"^\s*(from|import) .*\b(proton|filen)\b", code, re.M)

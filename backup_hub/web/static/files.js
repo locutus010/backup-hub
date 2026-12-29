@@ -128,14 +128,20 @@ export function filesView(main, { rest }) {
   return {
     update(status) {
       if (job) return;
-      if (!status.jobs.length) {
+      const jobs = status.jobs.filter((j) => j.kind !== "photos");
+      if (!jobs.length && status.jobs.length) {
+        chooser.hidden = true;
+        list.replaceChildren(h("p", {}, "Geladene Fotos liegen als normale Dateien in ihrem Ordner auf dem NAS. Hier erscheinen nur Backups und Syncs."));
+        return;
+      }
+      if (!jobs.length) {
         chooser.hidden = true;
         list.replaceChildren(h("p", {}, "Leg zuerst einen ", h("a", { href: "#/jobs" }, "Job"), " an. Danach siehst du hier seine Dateien."));
         return;
       }
-      job = status.jobs.find((j) => j.id === wanted) ?? status.jobs[0];
+      job = jobs.find((j) => j.id === wanted) ?? jobs[0];
       if (job.id !== wanted) path = "";
-      options(chooser, status.jobs.map((j) => [j.id, j.name]), job.id);
+      options(chooser, jobs.map((j) => [j.id, j.name]), job.id);
       showCrumbs();
       (inTrash && job.kind === "sync" ? showTrash() : showFolder()).catch((error) => failed(list, error));
     },

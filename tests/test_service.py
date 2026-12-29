@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from backup_hub import config, disks, service
-from backup_hub.config import Config, Source, SyncPair
+from backup_hub.config import Config, PhotoJob, Source, SyncPair
 from backup_hub.db import AlreadyRunning, Database
 from backup_hub.engine import Progress, RunResult
 from backup_hub.service import Busy, Service
@@ -605,3 +605,36 @@ def test_status_lists_disks(disk_env):
     shown = env.service.status()["disks"]
     assert shown["mapped"] is True
     assert [(d["name"], bool(d["id"]), d["free"] > 0) for d in shown["found"]] == [("neu", False, True), ("usb", True, True)]
+
+
+def test_photos_run_beside_backup_and_sync(env):
+    photos = env.service.add_job(PhotoJob("f", "/f"))
+    env.runner.gates |= {name: threading.Event() for name in "afs"}
+    for job_id in ("a", "s", photos.id):
+        env.service.run_job(job_id)
+    wait(lambda: env.runner.active == 3)
+    assert env.job(photos.id)["kind"] == "photos" and env.service.uses("proton")
+    with pytest.raises(Busy):
+        env.service.delete_job(photos.id)
+    for gate in env.runner.gates.values():
+        gate.set()
+    env.idle()
+    env.service.update_job(PhotoJob("neu", "/f", id=photos.id))
+    assert env.job(photos.id)["name"] == "neu"
+    env.service.delete_job(photos.id)
+    assert config.load().photos == []
+
+
+def test_failed_photos_are_retried(env):
+    photos = env.service.add_job(PhotoJob("f", "/f", schedule="daily 10:20"))
+    env.runner.results["f"] = RunResult("failed", "weg")
+    env.tick(minutes=5)
+    assert env.names() == ["f"] and env.job(photos.id)["next_at"] == "2026-12-23T10:30:00"
+
+
+def test_stale_photo_run_is_closed_on_start(env):
+    env.service.stop(5)
+    with closing(service.open_db()) as db:
+        run = db.start_run("x.log", "photos", "f")
+        Service(clock=env.clock).close_stale_runs()
+        assert db.run(run).status == "aborted"

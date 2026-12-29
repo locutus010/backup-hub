@@ -85,6 +85,17 @@ Testordners ablehnt; er musste nie eingreifen.
 - **Bind-Mounts auf demselben Dateisystem** erkennt `os.path.ismount` nicht. Im Container ist das kein Problem, weil dessen
   Dateisystem ein eigenes ist. Der Fehler ginge ohnehin zur sicheren Seite: Der Job startet nicht.
 
+### Fotos (2026-12-29, nur lesend am echten Konto, dazu der Quelltext in `ProtonDriveApps/sdk`)
+
+- `photo timeline -d -j` liefert alle Fotos und Videos der Zeitleiste mit Name, Größe, SHA-1 und `photo.captureTime` (UTC).
+  Rund 100 bis 250 Einträge je Sekunde. Verschwundene Einträge kommen als `{"missingUid": …}`.
+- **Live-Photos:** Das Video steht nicht in der Zeitleiste, nur seine Kennung in `photo.relatedPhotoNodeUids` des Bildes. Name und
+  Prüfsumme liefert `filesystem info -j /photos/<uid>`.
+- `photo download -j -c STRATEGIE /photos/<uid>… ORDNER` lädt nach Kennung und legt alles flach ab. Rund 6 MB/s. Die Dateizeit ist die des Downloads.
+- **Gleichnamige Fotos in einem Aufruf gehen kaputt.** Auch mit `-c rename` meldet die CLI alle als übertragen (Exit 0), auf der Platte liegt aber
+  eine Datei, teils mit falschem Inhalt. Grund: Die CLI lädt parallel und prüft den Namen vorher. Einzeln stimmt alles.
+- **Fehlt eine Kennung,** lädt der ganze Aufruf nichts: `Some items could not be loaded`, Exit 1.
+
 ## Historisch: Stand 0.4.6 (2026-07-12)
 
 Überholt, wo es dem Abschnitt oben widerspricht (vor allem Konfliktstrategien und offene Punkte).

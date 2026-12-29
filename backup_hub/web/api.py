@@ -11,9 +11,10 @@ from typing import Callable, Iterator
 
 from backup_hub import browse, clis, config, disks
 from backup_hub.cloud import CLOUDS, ONLINE, AuthError, CliMissing, Cloud, CloudError, NotFoundError, TargetMissing, TargetProblem
-from backup_hub.config import Job, Source, SyncPair
+from backup_hub.config import Job, PhotoJob, Source, SyncPair
 from backup_hub.diff import WORK_DIR
 from backup_hub.login import Connection, FilenLogin, ProtonLogin
+from backup_hub.photos import READ_ONLY
 from backup_hub.providers import client_for, open_client
 from backup_hub.service import Service, deletions, load_config, open_db, run_summary
 from backup_hub.web.auth import SESSION_SECONDS, Auth
@@ -144,8 +145,7 @@ def status(r: Request):
 
 def _job(r: Request, old: Job | None = None) -> Job:
     kind, name, local = r.text("kind"), r.text("name").strip(), r.text("local_path")
-    values = {"name": name, "local_path": local, "remote_path": r.text("remote_path").strip(),
-              "schedule": r.text("schedule"), "paused": r._typed("paused", bool)}
+    values = {"name": name, "local_path": local, "schedule": r.text("schedule"), "paused": r._typed("paused", bool)}
     if not name:
         raise ApiError(400, "Der Job braucht einen Namen.")
     values["cloud"] = r.text("cloud") if "cloud" in r.body else old.cloud if old else "proton"
@@ -153,6 +153,8 @@ def _job(r: Request, old: Job | None = None) -> Job:
         raise ApiError(400, "Diese Cloud gibt es nicht.")
     if old:
         values |= {"id": old.id, "require_mount": old.require_mount}
+    if kind != "photos":
+        values["remote_path"] = r.text("remote_path").strip()
     if kind == "backup":
         if values["cloud"] == "disk":
             values |= _disk(r, old)
@@ -163,11 +165,15 @@ def _job(r: Request, old: Job | None = None) -> Job:
         elif isinstance(old, SyncPair):
             values["trash_days"] = old.trash_days
         job = SyncPair(**values)
+    elif kind == "photos":
+        job = PhotoJob(**values)
     else:
         raise ApiError(400, "Unbekannte Art von Job.")
     if (not old or old.local_path != local) and os.path.isabs(local) and "\0" not in local \
             and _inside_nas(local) and not os.path.isdir(local):
         raise ApiError(400, f"Diesen NAS-Ordner gibt es nicht: {local}")
+    if kind == "photos" and os.path.isdir(local) and _inside_nas(local) and not os.access(local, os.W_OK):
+        raise ApiError(400, READ_ONLY)
     return job
 
 
@@ -306,6 +312,8 @@ def _client(cloud: str, job: Job | None = None) -> Iterator[Cloud]:
 def _files(r: Request, action: Callable, *args):
     cfg = load_config()
     job = cfg.job(r.params["id"])
+    if isinstance(job, PhotoJob):
+        raise ApiError(400, "Die Fotos liegen als normale Dateien auf dem NAS, alte Versionen gibt es davon nicht.")
     with closing(open_db()) as db, _client(job.cloud, job) as client:
         return action(cfg, job, db, client, *args)
 
@@ -413,7 +421,7 @@ def settings(r: Request):
 @route("GET", "/api/clouds")
 def clouds(r: Request):
     cfg = load_config()
-    return {cloud: {"label": info.label, "root": info.root or "/", "cli": clis.state(cloud),
+    return {cloud: {"label": info.label, "root": info.root or "/", "photos": info.photos, "cli": clis.state(cloud),
                     "install": r.app.installers[cloud].state(), "connection": r.app.connections[cloud].state(),
                     "login": r.app.logins[cloud].state(), "remote_root": cfg.roots(cloud).backups,
                     "archive_root": cfg.roots(cloud).archive}

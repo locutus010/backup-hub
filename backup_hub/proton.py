@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import mimetypes
 import os
 import re
 import subprocess
@@ -11,15 +13,19 @@ from datetime import datetime
 from pathlib import Path
 
 from backup_hub import clis
-from backup_hub.cloud import CLOUDS, AuthError, Cloud, CloudError, Node, NotFoundError, UnsupportedNameError
+from backup_hub.cloud import CLOUDS, Access, AuthError, Cloud, CloudError, Node, NotFoundError, Photo, Photos, UnsupportedNameError
 
 QUERY_TIMEOUT = 300
 LOGOUT_TIMEOUT = 30
 TRANSFER_TIMEOUT = 24 * 3600
+TIMELINE_TIMEOUT = 3600  # rund 100 Fotos je Sekunde
 NODE_BATCH = 50
 BUSY_TRIES = 4
 BUSY_SLEEP = 0.5
 RENAMED = re.compile(r'["\\:?<>|*\x00-\x1f]')  # macht die CLI beim Download zu _
+REPEATABLE = ("list", "info", "timeline", "download")
+# Mehr darf der Zugang zu den Fotos nicht aufrufen.
+READING = {("filesystem", "list"), ("filesystem", "info"), ("photo", "timeline"), ("photo", "download")}
 AUTH_HINTS = ("need to login", "not logged in", "unauthorized", "session expired")
 
 
@@ -69,13 +75,14 @@ def forget_login() -> None:
         raise CloudError(f"Die Anmeldung bei Proton ließ sich nicht löschen: {exc.strerror}")
 
 
-class ProtonClient(Cloud):
+class _Cli(Access):
+    """Aufrufe der Proton-CLI."""
+
     info = CLOUDS["proton"]
 
     def __init__(self, binary: str | None = None, cancel: threading.Event | None = None):
         super().__init__(cancel)
         self._binary = binary
-        self._known_folders: set[str] = set()
 
     def _exec(self, *args: str, timeout: int) -> subprocess.CompletedProcess[str]:
         binary = self._binary or clis.binary("proton")
@@ -91,7 +98,7 @@ class ProtonClient(Cloud):
         proc = self._exec(*args, timeout=timeout)
         for _ in range(BUSY_TRIES - 1):
             # Parallele Aufrufe sperren kurz die Datenbank der CLI. Lesen lässt sich gefahrlos wiederholen.
-            if proc.returncode == 0 or args[1] not in ("list", "download") or "SQLITE_BUSY" not in proc.stderr:
+            if proc.returncode == 0 or args[1] not in REPEATABLE or "SQLITE_BUSY" not in proc.stderr:
                 break
             time.sleep(BUSY_SLEEP)
             proc = self._exec(*args, timeout=timeout)
@@ -99,12 +106,75 @@ class ProtonClient(Cloud):
             raise _error((proc.stderr or proc.stdout).strip() or f"proton-drive Exit-Code {proc.returncode}")
         return proc.stdout
 
-    def _json(self, *args: str):
-        out = self._run(*args)
+    def _json(self, *args: str, timeout: int = QUERY_TIMEOUT):
+        out = self._run(*args, timeout=timeout)
         try:
             return json.loads(out)
         except json.JSONDecodeError:
             raise CloudError(f"Unerwartete Ausgabe von proton-drive: {out[:200]}")
+
+    def check_session(self) -> bool:
+        try:
+            self._run("filesystem", "list", "-j", "/")
+        except AuthError:
+            return False
+        return True
+
+
+class ProtonPhotos(_Cli, Photos):
+    """Lädt Fotos aus der Zeitleiste. Jeder Befehl, der bei Proton etwas ändern könnte, scheitert hier schon vor dem Start."""
+
+    def _exec(self, *args: str, timeout: int) -> subprocess.CompletedProcess[str]:
+        if args[:2] not in READING:
+            raise RuntimeError(f"Der Zugang zu den Fotos liest nur, nicht erlaubt: {' '.join(args[:2])}")
+        return super()._exec(*args, timeout=timeout)
+
+    def timeline(self) -> list[Photo]:
+        self.check_cancelled()
+        nodes = self._json("photo", "timeline", "-d", "-j", timeout=TIMELINE_TIMEOUT)
+        if not isinstance(nodes, list):
+            raise CloudError("Unerwartete Antwort auf timeline")
+        return [_photo(node) for node in nodes if "missingUid" not in node]  # die sind seit dem Auflisten verschwunden
+
+    def photo(self, uid: str) -> Photo:
+        self.check_cancelled()
+        node = self._json("filesystem", "info", "-j", f"/photos/{uid}")
+        if not isinstance(node, dict) or node.get("uid") != uid:
+            raise CloudError("Unerwartete Antwort auf info")
+        return _photo(node)
+
+    def fetch(self, group: list[Photo], folder: Path) -> dict[str, Path]:
+        # Die CLI lädt gleichzeitig. Gleichnamige überschrieben sich dabei, gemeldet würde trotzdem Erfolg.
+        calls: list[dict[str, Photo]] = []
+        for photo in group:
+            name = RENAMED.sub("_", photo.name).replace("/", "_").lower()
+            call = next((c for c in calls if name not in c), None)
+            if call is None:
+                calls.append(call := {})
+            call[name] = photo
+        got: dict[str, Path] = {}
+        for number, call in enumerate(calls):
+            target = folder / str(number)
+            target.mkdir()
+            try:
+                self._run("photo", "download", "-j", "-c", "remove", *(f"/photos/{p.uid}" for p in call.values()), str(target),
+                          timeout=TRANSFER_TIMEOUT)
+            except AuthError:
+                raise
+            except CloudError:
+                if len(group) == 1:
+                    raise  # sonst gilt, was trotzdem ankam, den Rest versucht der Aufrufer einzeln
+            files = {file.name.lower(): file for file in target.iterdir()}
+            if len(call) == 1 and len(files) == 1:
+                files = dict(zip(call, files.values()))  # auf den Namen kommt es dann nicht an
+            got |= {photo.uid: files[name] for name, photo in call.items() if name in files}
+        return got
+
+
+class ProtonClient(_Cli, Cloud):
+    def __init__(self, binary: str | None = None, cancel: threading.Event | None = None):
+        super().__init__(binary, cancel)
+        self._known_folders: set[str] = set()
 
     def _change(self, *args: str) -> None:
         """move und trash enden auch bei Fehlern mit Exit 0, nur das JSON sagt die Wahrheit."""
@@ -114,13 +184,6 @@ class ProtonClient(Cloud):
         for item in report:
             if item.get("ok") is not True:
                 raise CloudError(f"{args[0]} fehlgeschlagen: {item.get('error', item)}")
-
-    def check_session(self) -> bool:
-        try:
-            self._run("filesystem", "list", "-j", "/")
-        except AuthError:
-            return False
-        return True
 
     def _nodes(self, remote_path: str) -> list[Node]:
         nodes = self._json("filesystem", "list", "-j", remote_path)
@@ -253,3 +316,13 @@ def _node(raw: dict) -> Node:
     return Node(name.get("value") if name.get("ok") else None, kind, raw.get("uid", ""),
                 int(revision.get("claimedSize") or 0), datetime.fromisoformat(moment).timestamp() if moment else 0.0,
                 sha1, sha1 or (f"rev:{revision['uid']}" if revision.get("uid") else ""))
+
+
+def _photo(raw: dict) -> Photo:
+    name, revision, details = raw.get("name") or {}, raw.get("activeRevision") or {}, raw.get("photo") or {}
+    moment = details.get("captureTime") or raw.get("creationTime")
+    # Ein nicht entschlüsselbarer Name ist kein Grund, das Foto nicht zu sichern.
+    substitute = f"Foto-{hashlib.sha1(raw['uid'].encode()).hexdigest()[:8]}{mimetypes.guess_extension(str(raw.get('mediaType'))) or ''}"
+    return Photo(raw["uid"], (name.get("value") if name.get("ok") else None) or substitute, int(revision.get("claimedSize") or 0),
+                 (revision.get("claimedDigests") or {}).get("sha1") or "",
+                 datetime.fromisoformat(moment).timestamp() if moment else 0.0, tuple(details.get("relatedPhotoNodeUids") or ()))

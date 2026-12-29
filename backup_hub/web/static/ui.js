@@ -27,6 +27,7 @@ const PATHS = {
   open: "M6 4l4 4-4 4",
   both: "M2 5.5h11M10.5 3l2.5 2.5M14 10.5H3M5.5 13L3 10.5",
   right: "M2 8h12M10.5 4.5L14 8l-3.5 3.5",
+  left: "M14 8H2M5.5 4.5L2 8l3.5 3.5",
   folder: "M2 4h4l1.5 2H14v7H2z",
   file: "M4 2h5l3 3v9H4z",
 };
@@ -136,7 +137,7 @@ export const cloudPath = (cloud, path) => path.slice(path.startsWith(`${cloud.ro
 
 // Ergebnis eines Laufs in Worten, mit einer Klasse für die Farbe.
 export function outcome(run) {
-  const parts = run.mode === "sync"
+  const parts = run.mode === "photos" ? [[run.new_count, "geladen"]] : run.mode === "sync"
     ? [[run.new_count, "hochgeladen"], [run.changed_count, "heruntergeladen"], [run.deleted_count, "gelöscht"]]
     : [[run.new_count, "neu"], [run.changed_count, "geändert"], [run.deleted_count, "gelöscht"]];
   if (run.conflicts) parts.push([run.conflicts, run.conflicts === 1 ? "Konflikt" : "Konflikte"]);

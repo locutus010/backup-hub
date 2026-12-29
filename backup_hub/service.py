@@ -1,4 +1,4 @@
-"""Plant Jobs und führt sie im Hintergrund aus: Backups nacheinander, Syncs nacheinander, beides nebeneinander."""
+"""Plant Jobs und führt sie im Hintergrund aus: Jobs einer Art nacheinander, verschiedene Arten nebeneinander."""
 from __future__ import annotations
 
 import json
@@ -52,8 +52,8 @@ class Service:
     def __init__(self, *, clock: Callable[[], datetime] = datetime.now, tick_seconds: float = 30):
         self.clock, self.tick_seconds = clock, tick_seconds
         self._cond = threading.Condition(threading.RLock())
-        self._waiting: dict[str, list[_Order]] = {"backup": [], "sync": []}
-        self._active: dict[str, _Order | None] = {"backup": None, "sync": None}
+        self._waiting: dict[str, list[_Order]] = {mode: [] for mode in LOCKS}
+        self._active: dict[str, _Order | None] = {mode: None for mode in LOCKS}
         self._checks: dict[str, dict] = {}
         self._errors: dict[str, str] = {}
         self._disks = disks.Watch()
@@ -162,14 +162,14 @@ class Service:
                 self._waiting[kind(job)].append(_Order(job.id, planned=True))
 
     def _after_run(self, job: Job, order: _Order, status: str) -> None:
-        """Ein Backup, das nach Plan lief und scheiterte, bekommt bald weitere Versuche."""
+        """Was nach Plan lief und scheiterte, bekommt bald weitere Versuche. Ein Sync läuft ohnehin oft."""
         with self._cond, closing(open_db()) as db:
             state = db.plan_state(job.id)
             if state is None or state.schedule != job.schedule:
                 return
             now, regular, retries = self.clock(), _next(job, self.clock()), 0
             next_at = regular
-            if order.planned and status == "failed" and kind(job) == "backup" and state.retries < RETRIES:
+            if order.planned and status == "failed" and kind(job) != "sync" and state.retries < RETRIES:
                 retries, soon = state.retries + 1, (now + RETRY_AFTER).isoformat(timespec="seconds")
                 next_at = min(regular, soon) if regular else soon
             db.put_plan_state(job.id, PlanState(job.schedule, next_at, retries))
@@ -303,7 +303,7 @@ class Service:
                 raise ValueError("Die Cloud eines Jobs lässt sich nicht ändern. Leg dafür einen neuen an.")
             if not new and isinstance(job, Source) and cfg.job(job.id).disk != job.disk:
                 raise ValueError("Die Platte eines Jobs lässt sich nicht ändern. Leg dafür einen neuen an.")
-            jobs = cfg.sources if kind(job) == "backup" else cfg.sync
+            jobs = cfg.of_kind(kind(job))
             if new:
                 jobs.append(job)
             else:
@@ -319,8 +319,7 @@ class Service:
             if any(o and o.job == job_id for o in self._active.values()):
                 raise Busy(f"„{job.name}“ läuft gerade. Halte den Job erst an.")
             self.cancel(job_id)
-            cfg.sources = [j for j in cfg.sources if j.id != job_id]
-            cfg.sync = [j for j in cfg.sync if j.id != job_id]
+            cfg.of_kind(kind(job)).remove(job)
             config.save(cfg)
             with closing(open_db()) as db:
                 db.drop_job(job_id)

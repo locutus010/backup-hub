@@ -78,11 +78,28 @@ class SyncPair:
         self.id = self.id or _derived_id("sync", self.name)
 
 
-Job = Source | SyncPair
+@dataclass
+class PhotoJob:
+    """Lädt die Foto-Zeitleiste aufs NAS, nie zurück."""
+
+    name: str
+    local_path: str
+    require_mount: bool = True
+    id: str = ""
+    schedule: str = "manual"
+    paused: bool = False
+    cloud: str = "proton"
+
+    def __post_init__(self) -> None:
+        self.id = self.id or _derived_id("photos", self.name)
+
+
+Job = Source | SyncPair | PhotoJob
+LISTS = {"backup": "sources", "sync": "sync", "photos": "photos"}  # Art des Jobs -> Liste in Config
 
 
 def kind(job: Job) -> str:
-    return "backup" if isinstance(job, Source) else "sync"
+    return {Source: "backup", SyncPair: "sync", PhotoJob: "photos"}[type(job)]
 
 
 @dataclass(frozen=True)
@@ -100,10 +117,14 @@ class Config:
     filen: Roots = Roots(CLOUDS["filen"].backups, CLOUDS["filen"].archive)
     sources: list[Source] = field(default_factory=list)
     sync: list[SyncPair] = field(default_factory=list)
+    photos: list[PhotoJob] = field(default_factory=list)
 
     @property
     def jobs(self) -> list[Job]:
-        return [*self.sources, *self.sync]
+        return [*self.sources, *self.sync, *self.photos]
+
+    def of_kind(self, kind: str) -> list[Job]:
+        return getattr(self, LISTS[kind])
 
     def roots(self, cloud: str) -> Roots:
         if cloud == "disk":
@@ -118,8 +139,7 @@ class Config:
 
     def only(self, job: Job) -> Config:
         """Dieselben Einstellungen mit genau einem Job."""
-        backup = kind(job) == "backup"
-        return replace(self, sources=[job] if backup else [], sync=[] if backup else [job])
+        return replace(self, **{name: [job] if name == LISTS[kind(job)] else [] for name in LISTS.values()})
 
 
 def load(path: Path | None = None) -> Config:
@@ -136,6 +156,7 @@ def load(path: Path | None = None) -> Config:
         filen=Roots(filen.get("remote_root", Config.filen.backups), filen.get("archive_root", Config.filen.archive)),
         sources=[Source(**({"keep_days": keep_days} | s)) for s in data.get("sources", [])],
         sync=[SyncPair(**s) for s in data.get("sync", [])],
+        photos=[PhotoJob(**p) for p in data.get("photos", [])],
     )
 
 
@@ -163,6 +184,7 @@ def validate(cfg: Config) -> None:
     if any(s.keep_days < 0 for s in cfg.sources):
         raise ValueError("Aufbewahrung darf nicht negativ sein.")
     _validate_sync(cfg.sync)
+    _validate_photos(cfg)
     if len({job.id for job in cfg.jobs}) != len(cfg.jobs):
         raise ValueError("Zwei Jobs haben dieselbe Kennung.")
     for cloud, disk in {(name, "") for name in CLOUDS} | {(s.cloud, s.disk) for s in cfg.sources}:
@@ -199,6 +221,23 @@ def _validate_sync(pairs: list[SyncPair]) -> None:
     _no_overlap("Lokale Sync-Ordner", [os.path.normpath(p.local_path) + "/" for p in pairs])
 
 
+def _validate_photos(cfg: Config) -> None:
+    if len({p.name for p in cfg.photos}) != len(cfg.photos):
+        raise ValueError("Die Namen der Foto-Jobs müssen eindeutig sein.")
+    for p in cfg.photos:
+        if not CLOUDS[p.cloud].photos:
+            raise ValueError(f"Fotos laden geht mit {CLOUDS[p.cloud].label} nicht.")
+        if not p.name or not os.path.isabs(p.local_path):
+            raise ValueError("Foto-Job unvollständig: Name und ein absoluter lokaler Pfad sind Pflicht.")
+    folder = lambda job: os.path.normpath(job.local_path) + "/"
+    _no_overlap("Foto-Ordner", [folder(p) for p in cfg.photos])
+    for p in cfg.photos:
+        for pair in cfg.sync:
+            if folder(p).startswith(folder(pair)) or folder(pair).startswith(folder(p)):
+                raise ValueError(f"Der Foto-Ordner {p.local_path} überschneidet sich mit dem Sync „{pair.name}“. Der würde die Fotos "
+                                 "wieder hochladen. Nimm einen eigenen Ordner.")
+
+
 def _no_overlap(what: str, paths: list[str], folds_case: bool = False) -> None:
     seen = [path.lower() if folds_case else path for path in paths]
     for i, a in enumerate(paths):
@@ -219,6 +258,7 @@ def save(cfg: Config, path: Path | None = None) -> None:
         "filen": {"remote_root": cfg.filen.backups, "archive_root": cfg.filen.archive},
         "sources": [asdict(s) for s in cfg.sources],
         "sync": [asdict(s) for s in cfg.sync],
+        "photos": [asdict(p) for p in cfg.photos],
     }
     draft = path.with_name(path.name + ".tmp")
     draft.write_text(tomli_w.dumps(doc))

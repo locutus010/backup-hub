@@ -1,7 +1,7 @@
 import pytest
 
 from backup_hub import config, engine, syncer
-from backup_hub.config import Config, Roots, Source, SyncPair
+from backup_hub.config import Config, PhotoJob, Roots, Source, SyncPair
 
 
 @pytest.fixture(autouse=True)
@@ -227,3 +227,28 @@ def test_validate_rejects_dangerous_filen_config(cfg, text):
 def test_overlap_counts_per_cloud_and_case_only_for_filen():
     config.validate(Config(sync=[sync(), filen(remote="/my-files/S")]))
     config.validate(Config(sync=[sync("a", "/a", "/my-files/Doku"), sync("b", "/b", "/my-files/doku")]))
+
+
+def test_photo_jobs_roundtrip():
+    job = PhotoJob("Handy", "/nas/Fotos/Handy", schedule="daily 04:00", id="f1")
+    cfg = Config(photos=[job], sync=[SyncPair("s", "/nas/Fotos-Sync", "/my-files/S")], sources=[Source("b", "/nas/Fotos", "b")])
+    config.save(cfg)
+    assert config.load() == cfg and config.load().jobs[-1] == job
+    assert config.kind(job) == "photos" and cfg.of_kind("photos") == [job]
+    only = cfg.only(job)
+    assert (only.photos, only.sources, only.sync) == ([job], [], [])
+
+
+@pytest.mark.parametrize("cfg, text", [
+    (Config(photos=[PhotoJob("a", "/x", cloud="filen")]), "geht mit Filen nicht"),
+    (Config(photos=[PhotoJob("a", "/x", cloud="disk", schedule="connect")]), "geht mit Festplatte nicht"),
+    (Config(photos=[PhotoJob("a", "/x"), PhotoJob("a", "/y")]), "eindeutig"),
+    (Config(photos=[PhotoJob("a", "relativ")]), "absoluter"),
+    (Config(photos=[PhotoJob("", "/x")]), "unvollständig"),
+    (Config(photos=[PhotoJob("a", "/x"), PhotoJob("b", "/x/tief")]), "überschneiden sich"),
+    (Config(photos=[PhotoJob("a", "/x/fotos")], sync=[SyncPair("Alles", "/x", "/my-files/S")]), "Sync „Alles“"),
+    (Config(photos=[PhotoJob("a", "/x")], sync=[SyncPair("Teil", "/x/tief", "/my-files/S")]), "Sync „Teil“"),
+])
+def test_invalid_photo_jobs_are_rejected(cfg, text):
+    with pytest.raises(ValueError, match=text):
+        config.validate(cfg)

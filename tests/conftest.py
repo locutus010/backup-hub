@@ -43,6 +43,20 @@ class Remote:
         self.patch(files=state["files"] | {path: [*state["files"].get(path, []), text]},
                    mtimes=state.get("mtimes", {}) | {path: mtime})
 
+    def photo(self, uid: str, name: str | None, text: str, taken: str = "2026-12-05T12:00:00.000Z", **more) -> None:
+        """Ein Foto in der Zeitleiste."""
+        photos = json.loads(self.path.read_text()).get("photos", {})
+        self.patch(photos=photos | {uid: {"name": name, "text": text, "taken": taken} | more})
+
+    def drop_photo(self, uid: str) -> None:
+        photos = json.loads(self.path.read_text())["photos"]
+        self.patch(photos={u: p for u, p in photos.items() if u != uid})
+
+    @property
+    def calls(self) -> list[list[str]]:
+        """Alle Aufrufe der CLI, sobald patch(calls=[]) das Mitschreiben eingeschaltet hat."""
+        return json.loads(self.path.read_text())["calls"]
+
     def drop(self, path: str) -> None:
         inside = lambda p: p == path or p.startswith(path + "/")
         self.patch(files={p: v for p, v in self.files.items() if not inside(p)},

@@ -25,6 +25,7 @@ uv run pytest tests/test_diff.py -v  # eine Datei
 uv run pytest -k test_run_lock       # ein einzelner Test
 uv run backup-hub backup --dry-run   # Backup, Probelauf (auch „run")
 uv run backup-hub sync --job NAME    # ein einzelner Sync-Job
+uv run backup-hub photos --dry-run   # Fotos aus Proton Drive laden, Probelauf
 uv run backup-hub login filen        # Anmeldung bei Filen, nur mit FILEN_CLI_DATA_DIR (im Container gesetzt)
 BACKUP_HUB_NAS_ROOT=/mnt/nas uv run backup-hub web   # Oberfläche auf http://127.0.0.1:8765
 ```
@@ -33,7 +34,7 @@ BACKUP_HUB_NAS_ROOT=/mnt/nas uv run backup-hub web   # Oberfläche auf http://12
 
 Backup (`plans/2026-07-12-protonback.md`), Sync (`plans/2026-12-23-sync.md`) und Weboberfläche
 (`plans/2026-12-23-web.md`, Design `specs/2026-12-23-web-design.md`) sind gebaut, alles unter `docs/superpowers/`.
-Backup auf eine Festplatte: Design `specs/2026-12-28-festplatte-design.md`.
+Backup auf eine Festplatte: Design `specs/2026-12-28-festplatte-design.md`. Fotos aus Proton Drive laden: `specs/2026-12-29-fotos-design.md`.
 Filen als zweiter Anbieter und CLIs außerhalb des Images: `plans/2026-12-25-filen.md`, Design `specs/2026-12-25-filen-design.md`.
 Die früher geplante Terminal-Oberfläche und der systemd-Timer sind entfallen, die Weboberfläche ersetzt beide.
 Backup, Sync und Weboberfläche sind am echten Proton-Konto getestet, Backup und Sync auch am echten Filen-Konto (nur in
@@ -46,7 +47,7 @@ gegen die Ausgabe des GitHub-Ereignisses nicht entfernen, denn es enthält die e
 
 ## Architektur
 
-Ein Python-Paket, ein Befehl mit Unterbefehlen: `backup` (Standard), `sync`, `web`, `password`, `login`.
+Ein Python-Paket, ein Befehl mit Unterbefehlen: `backup` (Standard), `sync`, `photos`, `web`, `password`, `login`.
 Im Container läuft `backup-hub web`: HTTP-Server, Planer und Läufe in einem Prozess.
 
 Schichtung (untere Module kennen die oberen nicht):
@@ -55,18 +56,18 @@ Schichtung (untere Module kennen die oberen nicht):
 __main__.py · web/ (server, api, auth, static)   ← Einstieg, HTTP, Oberfläche
         service.py                    ← Warteschlangen, Planer, Zustand je Job
         runner.py · browse.py         ← Lock, Log, Historie eines Laufs · Dateien und Versionen
-        engine.py · syncer.py         ← ein Backup-Lauf · ein Sync-Lauf
+        engine.py · syncer.py · photos.py   ← ein Backup-Lauf · ein Sync-Lauf · ein Foto-Lauf
         reconcile.py · trees.py       ← Sync: Entscheidung je Datei · Auflisten beider Seiten
 login.py · providers.py       ← Anmeldung und Verbindung · wählt den Client eines Jobs
 proton.py · filen.py          ← je ein Client
 disks.py                      ← Platten finden, einrichten und der Client dafür
 clis.py                       ← CLIs finden, laden, prüfen, umschalten
-cloud.py                      ← gemeinsame Schnittstelle `Cloud`, Fehler, Eigenschaften der Anbieter (`CLOUDS`)
+cloud.py                      ← gemeinsame Schnittstellen `Cloud` und `Photos` (nur lesen), Fehler, Eigenschaften der Anbieter (`CLOUDS`)
 config.py  schedule.py  db.py  diff.py
 ```
 
-`engine`, `syncer`, `trees`, `browse` und `service` kennen nur `cloud.py`. Unterschiede der Anbieter stehen als Eigenschaft in
-`CloudInfo` (`folds_case`, `checksums`, `local`), nie als Abfrage auf den Namen. In der Oberfläche nennen nur `cloud.js` und `connect.js` Anbieter.
+`engine`, `syncer`, `photos`, `trees`, `browse` und `service` kennen nur `cloud.py`. Unterschiede der Anbieter stehen als Eigenschaft in
+`CloudInfo` (`folds_case`, `checksums`, `local`, `photos`), nie als Abfrage auf den Namen. In der Oberfläche nennen nur `cloud.js` und `connect.js` Anbieter.
 
 Die Oberfläche (`web/static/`) ist HTML, CSS und JavaScript ohne Bausystem und ohne fremde Bibliotheken. Gestaltung: `specs/2026-12-25-oberflaeche-design.md`.
 Farbe trägt immer Bedeutung und steht nie allein. Farben und Abstände kommen aus den Variablen in `app.css`, hell und dunkel zugleich.
@@ -77,7 +78,7 @@ Gemeinsamer Zustand außerhalb des Codes:
 | Ablage | Pfad | Zweck |
 |---|---|---|
 | Config | `~/.config/backup-hub/config.toml` | Jobs mit Zeitplan und Aufbewahrung; daneben `auth.json` (Passwort-Hash, Sitzungen) |
-| Index | `~/.local/state/backup-hub/index.sqlite` | Tabelle `files` (Größe + mtime pro Datei) für schnelle Diffs, `runs` für Historie, `versions` für alte Fassungen, `plan_state` für Termine |
+| Index | `~/.local/state/backup-hub/index.sqlite` | Tabelle `files` (Größe + mtime pro Datei) für schnelle Diffs, `runs` für Historie, `versions` für alte Fassungen, `plan_state` für Termine, `photos` für geladene Fotos |
 | CLIs | `<config>/cli/<cloud>/<version>/`, Symlink `aktiv` | Von Backup Hub geladen. `PROTON_DRIVE_CLI`/`FILEN_CLI` gehen vor, PATH kommt danach |
 | Filen-Anmeldung | `$FILEN_CLI_DATA_DIR/.filen-cli-auth-config` | im Container `/config/filen`, Rechte 0600, ohne Passwort |
 | Logs | `~/.local/state/backup-hub/logs/run-<ts>.log` | ein Log pro Lauf, die Oberfläche liest mit |
@@ -120,6 +121,8 @@ nur nach nachweislich gelungener Aktion geschrieben, denn aus ihm folgen später
 - **Platten: nur mit Kennung, nur auf demselben Gerät.** Ein leerer Einhängepunkt ist ein beschreibbarer Ordner im Arbeitsspeicher des NAS. Deshalb
   prüft `DiskClient` bei jedem Schritt Kennung oder Gerätenummer (`_base`, `_still_there`). Geschrieben wird erst nach `.unfertig`, dann `fsync`, dann
   umbenannt, nie überschrieben. Alle Backup-Läufe gleichen vorher mit `inventory` ab, was wirklich auf der Platte ist.
+- **Fotos: nur in eine Richtung.** `ProtonPhotos` darf nur die Befehle in `proton.READING` aufrufen. Auf dem NAS kommt nur etwas dazu, nichts wird
+  überschrieben oder gelöscht (`photos.py`, auch gegen `tests/test_photos_random.py` prüfen).
 - **Umgezogene Fassungen zuerst eintragen** (`engine._keep_old`): Ein Fehler kann den Lauf beenden, sie wären sonst nirgends verzeichnet.
 - **Tests brauchen nie ein echtes Konto und kein Internet.** Die CLIs werden durch die ausführbaren Fake-Skripte
   `tests/fakes/proton-drive` und `tests/fakes/filen` ersetzt (Remote-Zustand als JSON in `$FAKE_REMOTE` und `$FAKE_FILEN`).
@@ -145,6 +148,7 @@ Belegt in `docs/proton-cli-findings.md` (CLI 0.9.0, oberer Abschnitt ist maßgeb
 
 - **`move` meldet Fehler nur im JSON, mit Exit 0.** Deshalb immer `-j` und `ok` prüfen.
 - **Download macht aus `" \ : ? < > | *` im Namen `_`.** `download_many` stellt den Namen wieder her.
+- **Gleichnamige Fotos nie in einem `photo download`:** Die CLI überschreibt eins mit dem anderen und meldet trotzdem Erfolg.
 - Lokale Pfade mit `[ * ? {` sind Suchmuster; `literal_path` in `proton.py` maskiert sie.
 
 ## Filen-CLI — verifizierte Eigenheiten

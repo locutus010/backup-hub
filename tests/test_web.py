@@ -759,3 +759,51 @@ def test_a_disk_is_no_cloud(web, slot):
     for method, path in NEW[1:]:
         assert web(method, path.replace("filen", "disk"))[0] == 404
     assert web("GET", "/api/folders/cloud?cloud=disk")[0] == 400
+
+
+def photo_job(nas, **values):
+    return {"kind": "photos", "name": "Handy", "local_path": str(nas / "leer"), "schedule": "manual", "paused": False, "cloud": "proton"} | values
+
+
+def test_photo_job_from_start_to_finish(web, nas, remote):
+    remote.photo("u1", "a.jpg", "bild")
+    code, made = web("POST", "/api/jobs", photo_job(nas))
+    assert (code, made["kind"], made["cloud"]) == (200, "photos", "proton")
+    web("POST", f"/api/jobs/{made['id']}/check"), idle(web)
+    check = web("GET", "/api/status")[1]["jobs"][0]["check"]
+    assert check["planned"] == [["laden", "2026/2026-12/a.jpg"]] and not (nas / "leer" / "2026").exists()
+    web("POST", f"/api/jobs/{made['id']}/run"), idle(web)
+    assert (nas / "leer" / "2026" / "2026-12" / "a.jpg").read_text() == "bild"
+    [run] = web("GET", "/api/runs")[1]["runs"]
+    assert (run["mode"], run["status"], run["new_count"], run["job_name"]) == ("photos", "ok", 1, "Handy")
+    log = web("GET", f"/api/runs/{run['id']}/log")[1]["text"]
+    assert "Geladen: 2026/2026-12/a.jpg" in log
+    code, changed = web("PUT", f"/api/jobs/{made['id']}", photo_job(nas, name="Neu", schedule="daily 04:00"))
+    assert (code, changed["name"], changed["id"]) == (200, "Neu", made["id"])
+    assert web("PUT", f"/api/jobs/{made['id']}", job(nas))[0] == 400  # die Art bleibt
+    assert web("DELETE", f"/api/jobs/{made['id']}")[0] == 200
+    assert (nas / "leer" / "2026" / "2026-12" / "a.jpg").exists()
+
+
+def test_photo_job_has_no_cloud_files(web, nas, remote):
+    made = web("POST", "/api/jobs", photo_job(nas))[1]["id"]
+    for method, path in (("GET", "files"), ("GET", "history?path=a"), ("GET", "download?path=a"), ("POST", "restore"), ("GET", "trash")):
+        code, answer = web(method, f"/api/jobs/{made}/{path}", {"path": "a"} if method == "POST" else None)
+        assert code == 400 and "error" in answer, path
+
+
+def test_photo_job_needs_the_right_cloud_and_a_writable_folder(web, nas, remote):
+    code, answer = web("POST", "/api/jobs", photo_job(nas, cloud="filen"))
+    assert code == 400 and "geht mit Filen nicht" in answer["error"]
+    (nas / "leer").chmod(0o500)
+    try:
+        code, answer = web("POST", "/api/jobs", photo_job(nas))
+        assert code == 400 and ":ro" in answer["error"]
+    finally:
+        (nas / "leer").chmod(0o700)
+    assert config.load().jobs == []
+
+
+def test_clouds_say_who_has_photos(web):
+    found = web("GET", "/api/clouds")[1]
+    assert (found["proton"]["photos"], found["filen"]["photos"]) == (True, False)

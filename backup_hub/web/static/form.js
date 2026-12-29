@@ -50,7 +50,9 @@ export function jobForm(job, settings, { clouds, disks }, done) {
   const cloud = options(h("select"), [...ids.map((id) => [id, clouds[id].label]), ["disk", "Festplatte am NAS"]], values.cloud ?? ids.find((id) => clouds[id].connected) ?? ids[0]);
 
   const name = h("input", { value: values.name, required: true, autocomplete: "off" });
-  const kind = options(h("select"), [["backup", "Backup mit alten Versionen"], ["sync", "Sync in beide Richtungen"]], values.kind);
+  const album = ids.find((id) => settings.clouds[id].photos);  // der Anbieter mit einer Foto-Zeitleiste
+  const kind = options(h("select"), [["backup", "Backup mit alten Versionen"], ["sync", "Sync in beide Richtungen"],
+    ["photos", `Fotos aus ${settings.clouds[album]?.label} laden`]], values.kind);
   const local = h("input", { value: values.local_path, required: true, spellcheck: "false", placeholder: `${settings.nas_root}/…` });
   const remote = h("input", { value: values.remote_path, required: true, spellcheck: "false" });
   const repeat = options(h("select"), [["hourly", "Stündlich"], ["daily", "Täglich"], ["weekly", "Wöchentlich"], ["connect", "Bei jedem Anschließen"], ["manual", "Nur von Hand"]], often);
@@ -66,6 +68,7 @@ export function jobForm(job, settings, { clouds, disks }, done) {
   const remoteField = field("Ordner in der Cloud", remote, "", folderPicker(remote, () => `cloud?cloud=${cloud.value}&`, "Ordner in der Cloud"));
   const cloudButton = remoteField.querySelector("button");
   const cloudField = field("Ziel", cloud, "");
+  const localField = field("Ordner auf dem NAS", local, "", folderPicker(local, () => "nas?", "Ordner auf dem NAS"));
   const diskField = field("Platte", disk, "");
   const remoteLabel = remoteField.querySelector("label");
   const dayField = field("Wochentag", weekday);
@@ -93,10 +96,14 @@ export function jobForm(job, settings, { clouds, disks }, done) {
 
   let ownRemote = !isNew;  // bis zur ersten eigenen Eingabe folgt der Cloud-Ordner dem Namen
   const refresh = () => {
-    const backup = kind.value === "backup";
+    const [backup, photos] = [kind.value === "backup", kind.value === "photos"];
     const onDisk = cloud.value === "disk";
     const provider = onDisk ? DISK : settings.clouds[cloud.value];
-    cloud.querySelector('[value="disk"]').disabled = !backup;
+    kind.querySelector('[value="sync"]').disabled = onDisk;
+    kind.querySelector('[value="photos"]').hidden = kind.querySelector('[value="photos"]').disabled = cloud.value !== album;
+    cloudField.querySelector("label").textContent = photos ? "Quelle" : "Ziel";
+    localField.querySelector(".hint").textContent = photos ? "Darin entstehen Ordner nach Aufnahmedatum, etwa 2026/2026-12. Er muss beschreibbar sein." : "";
+    remoteField.hidden = remote.disabled = photos;
     repeat.querySelector('[value="connect"]').hidden = repeat.querySelector('[value="connect"]').disabled = !onDisk;
     diskField.hidden = !onDisk;
     disk.required = isNew && onDisk;
@@ -118,7 +125,7 @@ export function jobForm(job, settings, { clouds, disks }, done) {
     cloudButton.hidden = backup;
     if (backup) remoteField.querySelector(".picker").hidden = true;
     keepField.hidden = !backup;
-    trashField.hidden = trash.disabled = backup;  // ausgeblendet darf es das Speichern nicht aufhalten
+    trashField.hidden = trash.disabled = kind.value !== "sync";  // ausgeblendet darf es das Speichern nicht aufhalten
     const days = trash.value === "" ? NaN : Number(trash.value);
     const shorter = values.kind === "sync" && !isNew && days > 0 && (values.trash_days === 0 || days < values.trash_days);
     trashField.querySelector(".hint").textContent = days === 0 ? "0 heißt: Der Papierkorb wird nie automatisch geleert."
@@ -129,15 +136,14 @@ export function jobForm(job, settings, { clouds, disks }, done) {
       weekly: `jeden ${DAYS[weekday.value]} um ${time.value}`, connect: "jedes Mal, wenn du die Platte anschließt",
       manual: "nur, wenn du ihn startest" }[repeat.value];
     summary.textContent = paused.checked ? "Pausiert: Läuft erst wieder, wenn du ihn startest."
+      : photos ? `Lädt ${moment} alle Fotos und Videos, die noch fehlen. In ${provider.label} ändert sich nie etwas, und was du am Handy löschst, bleibt auf dem NAS.`
       : onDisk ? `Sichert ${moment}. ${["connect", "manual"].includes(repeat.value) ? "" : "Fehlt die Platte, startet der Job, sobald sie wieder da ist. "}Was du auf dem NAS löschst, bleibt als alte Version erhalten, abgelaufene Versionen werden endgültig gelöscht.`
       : backup ? `Sichert ${moment}. Was du auf dem NAS löschst, bleibt als alte Version erhalten.`
         : `Gleicht ${moment} beide Seiten ab. Was du auf einer Seite löschst, verschwindet auch auf der anderen.`;
   };
-  kind.addEventListener("change", () => {
-    if (kind.value === "sync" && cloud.value === "disk") cloud.value = ids[0];
-    cloud.dispatchEvent(new Event("change"));
-  });
+  kind.addEventListener("change", refresh);
   cloud.addEventListener("change", () => {
+    if (cloud.value === "disk" || (kind.value === "photos" && cloud.value !== album)) kind.value = "backup";
     if (cloud.value === "disk") repeat.value = "connect";
     else if (repeat.value === "connect") repeat.value = "daily";
     refresh();
@@ -157,8 +163,8 @@ export function jobForm(job, settings, { clouds, disks }, done) {
 
   const form = h("form", { class: "panel" },
     h("h2", {}, isNew ? "Neuer Job" : `${values.name} bearbeiten`),
-    h("div", { class: "fields" }, field("Name", name), isNew && field("Art", kind), isNew && cloudField, isNew && diskField),
-    h("div", { class: "fields" }, field("Ordner auf dem NAS", local, undefined, folderPicker(local, () => "nas?", "Ordner auf dem NAS")), remoteField),
+    h("div", { class: "fields" }, field("Name", name), isNew && cloudField, isNew && diskField, isNew && field("Art", kind)),
+    h("div", { class: "fields" }, localField, remoteField),
     h("div", { class: "fields" }, field("Wie oft", repeat), dayField, timeField, keepField, trashField),
     !isNew && h("p", {}, h("label", { class: "check" }, paused, "Zeitplan pausieren")),
     h("p", {}), summary, problem, confirm, h("p", {}),
@@ -172,9 +178,9 @@ export function jobForm(job, settings, { clouds, disks }, done) {
     problem.hidden = true;
     const schedule = { hourly: "hourly", manual: "manual", connect: "connect", daily: `daily ${time.value}`,
       weekly: `weekly ${weekday.value} ${time.value}` }[repeat.value];
-    const body = { kind: kind.value, name: name.value, local_path: local.value.trim(), remote_path: remote.value.trim(),
-      schedule, paused: paused.checked, cloud: cloud.value,
-      ...(kind.value === "sync" ? { trash_days: Number(trash.value) } : { keep_days: Number(keep.value) }) };
+    const body = { kind: kind.value, name: name.value, local_path: local.value.trim(), schedule, paused: paused.checked, cloud: cloud.value,
+      ...(kind.value !== "photos" && { remote_path: remote.value.trim() }),
+      ...{ sync: { trash_days: Number(trash.value) }, backup: { keep_days: Number(keep.value) } }[kind.value] };
     try {
       if (isNew && cloud.value === "disk") {
         const fresh = disk.value.startsWith("neu:");

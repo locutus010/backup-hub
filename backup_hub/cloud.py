@@ -50,6 +50,7 @@ class CloudInfo:
     folds_case: bool  # gelten „Foto.jpg“ und „foto.jpg“ als derselbe Name?
     checksums: bool
     local: bool = False  # eine Platte am NAS: ohne Anmeldung, CLI und Papierkorb
+    photos: bool = False  # gibt es eine Foto-Zeitleiste, die sich laden lässt?
 
     @property
     def short(self) -> str:
@@ -63,7 +64,7 @@ class CloudInfo:
 
 CLOUDS = {info.id: info for info in (
     CloudInfo("proton", "Proton Drive", "/my-files", "/my-files/backup/nas", "/my-files/backup/archive",
-              folds_case=False, checksums=True),
+              folds_case=False, checksums=True, photos=True),
     CloudInfo("filen", "Filen", "", "/backup/nas", "/backup/archive", folds_case=True, checksums=False),
     # Ob Groß- und Kleinschreibung zählt, hängt vom Dateisystem ab. Der Client sieht nach, geprüft wird vorsichtig.
     CloudInfo("disk", "Festplatte", "", "/backup-hub/aktuell", "/backup-hub/alte-versionen", folds_case=True, checksums=False, local=True),
@@ -84,13 +85,27 @@ class Node:
     mark: str = ""  # ändert sich mit dem Inhalt
 
 
-class Cloud(ABC):
+@dataclass(frozen=True)
+class Photo:
+    """Ein Foto oder Video aus der Zeitleiste."""
+
+    uid: str
+    name: str
+    size: int
+    sha1: str  # "" wenn die Cloud keine Prüfsumme kennt
+    taken: float
+    related: tuple[str, ...] = ()  # Kennungen, die nicht selbst in der Zeitleiste stehen, etwa das Video eines Live-Photos
+
+
+class Access(ABC):
+    """Zugang zu einem Anbieter."""
+
     info: CloudInfo
 
     def __init__(self, cancel: threading.Event | None = None):
         self._cancel = cancel
 
-    def __enter__(self) -> Cloud:
+    def __enter__(self):
         return self
 
     def __exit__(self, *exc) -> None:
@@ -98,11 +113,6 @@ class Cloud(ABC):
 
     def close(self) -> None:
         """Gibt frei, was der Client offen hält."""
-
-    def nodes(self, path: str) -> list[Node]:
-        """Vollständiger Inhalt eines Ordners. Lässt sich auch während langer Auflistungen anhalten."""
-        self.check_cancelled()
-        return self._nodes(path)
 
     def check_cancelled(self) -> None:
         if self._cancel and self._cancel.is_set():
@@ -117,10 +127,31 @@ class Cloud(ABC):
         self.check_cancelled()
 
     @abstractmethod
-    def _nodes(self, path: str) -> list[Node]: ...
+    def check_session(self) -> bool: ...
+
+
+class Photos(Access):
+    """Die Fotos eines Kontos. Kann nur lesen, und das soll so bleiben."""
 
     @abstractmethod
-    def check_session(self) -> bool: ...
+    def timeline(self) -> list[Photo]: ...
+
+    @abstractmethod
+    def photo(self, uid: str) -> Photo: ...
+
+    @abstractmethod
+    def fetch(self, group: list[Photo], folder: Path) -> dict[str, Path]:
+        """Lädt in einen leeren Ordner, liefert {Kennung: Datei}. Was fehlt, kam nicht an. Der Aufrufer prüft den Inhalt."""
+
+
+class Cloud(Access):
+    def nodes(self, path: str) -> list[Node]:
+        """Vollständiger Inhalt eines Ordners. Lässt sich auch während langer Auflistungen anhalten."""
+        self.check_cancelled()
+        return self._nodes(path)
+
+    @abstractmethod
+    def _nodes(self, path: str) -> list[Node]: ...
 
     @abstractmethod
     def exists(self, path: str) -> bool: ...

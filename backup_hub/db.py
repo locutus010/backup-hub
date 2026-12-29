@@ -59,6 +59,14 @@ CREATE TABLE IF NOT EXISTS sync_files (
     remote_mark TEXT NOT NULL,
     PRIMARY KEY (pair, relpath)
 );
+CREATE TABLE IF NOT EXISTS photos (
+    job TEXT NOT NULL,
+    uid TEXT NOT NULL,
+    relpath TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    sha1 TEXT NOT NULL,
+    PRIMARY KEY (job, uid)
+);
 CREATE TABLE IF NOT EXISTS sync_folders (
     pair TEXT NOT NULL,
     relpath TEXT NOT NULL,
@@ -79,6 +87,15 @@ class SyncState:
     mtime_ns: int
     sha1: str
     remote_mark: str
+
+
+@dataclass(frozen=True)
+class PhotoState:
+    """Wo ein geladenes Foto auf dem NAS liegt."""
+
+    relpath: str
+    size: int
+    sha1: str
 
 
 @dataclass
@@ -161,6 +178,14 @@ class Database:
 
     def sync_drop_folder(self, pair: str, relpath: str) -> None:
         self._write("DELETE FROM sync_folders WHERE pair = ? AND relpath = ?", (pair, relpath))
+
+    def photos(self, job: str) -> dict[str, PhotoState]:
+        rows = self.conn.execute("SELECT uid, relpath, size, sha1 FROM photos WHERE job = ?", (job,))
+        return {r["uid"]: PhotoState(r["relpath"], r["size"], r["sha1"]) for r in rows}
+
+    def put_photo(self, job: str, uid: str, state: PhotoState) -> None:
+        self._write("INSERT OR REPLACE INTO photos (job, uid, relpath, size, sha1) VALUES (?, ?, ?, ?, ?)",
+                    (job, uid, state.relpath, state.size, state.sha1))
 
     def entries(self, source: str) -> dict[str, FileStat]:
         rows = self.conn.execute(
@@ -280,8 +305,9 @@ class Database:
                     (job, state.schedule, state.next_at, state.retries))
 
     def drop_job(self, job: str) -> None:
-        """Vergisst den Zeitplan. Läufe und Versionen bleiben auffindbar."""
+        """Vergisst den Zeitplan und was von den Fotos schon da ist. Läufe und Versionen bleiben auffindbar."""
         self._write("DELETE FROM plan_state WHERE job = ?", (job,))
+        self._write("DELETE FROM photos WHERE job = ?", (job,))
 
 
 class AlreadyRunning(RuntimeError):

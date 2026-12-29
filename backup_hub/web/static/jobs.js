@@ -130,7 +130,7 @@ export function jobsView(main, { refresh }) {
     const box = h("div", { id, popover: "auto", class: "menu" },
       idle && job.present && !job.blocked_run && send(job, "Nur prüfen", "check"),
       idle && h("button", { type: "button", "data-key": `${job.id}-edit`, onclick: () => edit(job.id) }, "Bearbeiten"),
-      h("a", { class: "button", href: `#/dateien/${job.id}` }, "Dateien ansehen"),
+      job.kind !== "photos" && h("a", { class: "button", href: `#/dateien/${job.id}` }, "Dateien ansehen"),
       h("a", { class: "button", href: `#/laeufe/${job.id}` }, "Verlauf ansehen"));
     const button = h("button", { type: "button", class: "icon", popovertarget: id, "aria-label": `Mehr zu ${job.name}`, "data-key": `${job.id}-mehr` }, icon("more"));
     box.addEventListener("toggle", (event) => {
@@ -160,9 +160,10 @@ export function jobsView(main, { refresh }) {
   };
 
   const card = (job) => {
-    const backup = job.kind === "backup";
+    const [backup, photos] = [job.kind === "backup", job.kind === "photos"];
+    const look = job.kind === "sync" ? "sync" : "backup";  // die Farbe sagt: eine Richtung oder beide
     const provider = settings?.clouds[job.cloud];
-    const cloud = onDisk(job) ? `${job.disk_name}/backup-hub/aktuell/${job.remote_path}` : !provider ? job.remote_path : cloudPath(provider, backup ? `${provider.remote_root}/${job.remote_path}` : job.remote_path);
+    const cloud = onDisk(job) ? `${job.disk_name}/backup-hub/aktuell/${job.remote_path}` : photos ? `Fotos aus ${target(job, status.clouds)}` : !provider ? job.remote_path : cloudPath(provider, backup ? `${provider.remote_root}/${job.remote_path}` : job.remote_path);
     const idle = job.state === "idle";
     const { progress, check } = job;
     const [text, tone] = job.last_run ? outcome(job.last_run) : ["Noch nie gelaufen", ""];
@@ -181,14 +182,15 @@ export function jobsView(main, { refresh }) {
       else if (busy) words = `${progress.done.toLocaleString("de-DE")} von ${count(progress.total, "Datei", "Dateien")}`;
       else if (progress?.current) words = progress.current;
       now.push(h("div", { class: "busy" }, h("div", { class: "spread" }, h("span", {}, words), busy && h("strong", {}, `${Math.floor(100 * progress.done / progress.total)} %`)),
-        job.state !== "queued" && h("progress", { class: job.kind, max: busy ? progress.total : undefined, value: busy ? progress.done : undefined, "aria-label": `Fortschritt ${job.name}` }),
+        job.state !== "queued" && h("progress", { class: look, max: busy ? progress.total : undefined, value: busy ? progress.done : undefined, "aria-label": `Fortschritt ${job.name}` }),
         busy && progress.current && h("span", { class: "file-now soft small", title: progress.current }, progress.current)));
     }
     return h("li", { "data-job": job.id, class: job.paused ? "paused" : "" },
       h("div", { class: "job" },
         h("div", { class: "who" }, h("h2", { class: "break" }, job.name),
-          h("p", { class: "path small", title: `${job.local_path} ${backup ? "→" : "↔"} ${cloud}` }, h("span", { class: "soft break" }, job.local_path),
-            h("span", { class: `way ${job.kind}` }, icon(backup ? "right" : "both"), h("span", { class: "sr" }, backup ? "Backup nach" : "Sync mit"), h("span", { class: "soft" }, target(job, status.clouds))))),
+          h("p", { class: "path small", title: `${job.local_path} ${photos ? "←" : backup ? "→" : "↔"} ${cloud}` }, h("span", { class: "soft break" }, job.local_path),
+            h("span", { class: `way ${look}` }, icon(photos ? "left" : backup ? "right" : "both"),
+              h("span", { class: "sr" }, photos ? "Fotos aus" : backup ? "Backup nach" : "Sync mit"), h("span", { class: "soft" }, target(job, status.clouds))))),
         history(job), now,
         h("div", { class: "actions" }, idle
           ? job.present && !job.blocked_run && send(job, [icon("play"), "Starten"], "run", undefined, { "aria-label": `${job.name} jetzt starten` })
@@ -197,7 +199,7 @@ export function jobsView(main, { refresh }) {
       job.problem && !job.blocked_run && idle && h("div", { class: `note ${tone === "warn" ? "warn" : "error"} spread` }, h("p", { class: "break" }, job.problem),
         job.last_run && h("a", { href: `#/laeufe/${job.id}/${job.last_run.id}` }, "Log ansehen")),
       problems.has(job.id) && h("p", { class: "note error", role: "alert" }, problems.get(job.id)),
-      check && idle && !job.blocked_run && h("div", { class: `note ${check.status === "ok" ? job.kind : "error"}` },
+      check && idle && !job.blocked_run && h("div", { class: `note ${check.status === "ok" ? look : "error"}` },
         h("p", {}, check.status !== "ok" ? check.message : check.total
           ? `Geprüft ${when(check.at)}: ${count(check.total, "Datei wäre", "Dateien wären")} zu bearbeiten. Geändert wurde nichts.`
           : `Geprüft ${when(check.at)}: Alles aktuell, nichts zu tun.`), grouped(check.planned, check.total)));

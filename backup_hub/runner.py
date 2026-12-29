@@ -9,18 +9,20 @@ from pathlib import Path
 from typing import Callable
 
 from backup_hub import config
-from backup_hub.cloud import Cloud
+from backup_hub.cloud import Access
 from backup_hub.config import Config, Job, kind
 from backup_hub.db import Database, RunLock
 from backup_hub.engine import Progress, RunResult, run_backup
+from backup_hub.photos import run_photos
 from backup_hub.syncer import SyncResult, run_sync
 
 LOG_DAYS = 30
-LOCKS = {"backup": "run.lock", "sync": "sync.lock"}
+LOCKS = {"backup": "run.lock", "sync": "sync.lock", "photos": "photos.lock"}
+LOGS = {"backup": "run", "sync": "sync", "photos": "photos"}
 Result = RunResult | SyncResult
 
 
-def execute_job(cfg: Config, job: Job, db: Database, client: Cloud, *, console: bool = False,
+def execute_job(cfg: Config, job: Job, db: Database, client: Access, *, console: bool = False,
                 dry_run: bool = False, force: bool = False, approved: set[tuple[str, str]] | None = None,
                 on_start: Callable[[int], None] | None = None,
                 on_progress: Callable[[Progress], None] | None = None) -> Result:
@@ -30,6 +32,8 @@ def execute_job(cfg: Config, job: Job, db: Database, client: Cloud, *, console: 
     def work(log: logging.Logger) -> Result:
         if mode == "backup":
             return run_backup(cfg, db, client, log, on_progress=on_progress, dry_run=dry_run)
+        if mode == "photos":
+            return run_photos(job, db, client, log, on_progress=on_progress, dry_run=dry_run)
         return run_sync(cfg, db, client, log, on_progress=on_progress, dry_run=dry_run, force=force, approved=approved)
 
     with RunLock(config.state_dir() / LOCKS[mode]):
@@ -46,8 +50,7 @@ def execute_job(cfg: Config, job: Job, db: Database, client: Cloud, *, console: 
         logs = config.state_dir() / "logs"
         logs.mkdir(parents=True, exist_ok=True)
         _remove_old_logs(logs)
-        prefix = "run" if mode == "backup" else "sync"
-        log_path = logs / f"{prefix}-{datetime.now():%Y%m%d-%H%M%S}-{job.id}.log"
+        log_path = logs / f"{LOGS[mode]}-{datetime.now():%Y%m%d-%H%M%S}-{job.id}.log"
         handlers: list[logging.Handler] = [logging.FileHandler(log_path, encoding="utf-8")]
         if console:
             handlers.append(logging.StreamHandler(sys.stderr))
@@ -60,7 +63,7 @@ def execute_job(cfg: Config, job: Job, db: Database, client: Cloud, *, console: 
         except Exception as exc:
             log.exception("Unerwarteter Fehler")
             text = f"Unerwarteter Fehler: {exc}"
-            result = RunResult("failed", text) if mode == "backup" else SyncResult("failed", text)
+            result = SyncResult("failed", text) if mode == "sync" else RunResult("failed", text)
         _finish(db, run_id, result, log)
         for handler in handlers:
             handler.close()
@@ -92,7 +95,7 @@ def _logger(handlers: list[logging.Handler], level: int = logging.INFO) -> loggi
 
 def _remove_old_logs(logs: Path) -> None:
     limit = time.time() - LOG_DAYS * 86400
-    for pattern in ("run-*.log", "sync-*.log"):
-        for path in logs.glob(pattern):
+    for prefix in LOGS.values():
+        for path in logs.glob(f"{prefix}-*.log"):
             if path.stat().st_mtime < limit:
                 path.unlink(missing_ok=True)

@@ -25,7 +25,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command")
     backup = sub.add_parser("backup", aliases=["run"], help="Backup mit Versionen und Archiv (Standard)")
     sync = sub.add_parser("sync", help="Ordner in beide Richtungen abgleichen, auch Löschungen")
-    for command in (backup, sync):
+    photos = sub.add_parser("photos", help="Fotos aus Proton Drive aufs NAS laden, nie zurück")
+    for command in (backup, sync, photos):
         command.add_argument("--job", metavar="NAME", help="nur diesen Job")
         command.add_argument("--dry-run", action="store_true", help="nur anzeigen, nichts ändern")
     sync.add_argument("--force", action="store_true", help="auch ungewöhnlich viele Löschungen ausführen")
@@ -49,6 +50,8 @@ def main(argv: list[str] | None = None) -> int:
         return _fail(f"Konfiguration ungültig ({config.config_path()}): {exc}")
     if args.command == "sync":
         return run_jobs(cfg.sync, "Keine Sync-Ordner", cfg, args.job, args.dry_run, args.force)
+    if args.command == "photos":
+        return run_jobs(cfg.photos, "Keine Foto-Jobs", cfg, args.job, args.dry_run)
     return run_jobs(cfg.sources, "Keine Quellen für das Backup", cfg, args.job, args.dry_run)
 
 

@@ -6,7 +6,7 @@ import pytest
 
 from backup_hub import __main__ as cli
 from backup_hub import config, runner
-from backup_hub.config import Config, Source, SyncPair
+from backup_hub.config import Config, PhotoJob, Source, SyncPair
 from backup_hub.db import Database, RunLock
 from tests.conftest import FILEN_ACCOUNT
 
@@ -247,3 +247,17 @@ def test_backup_to_a_disk(source, slot, capsys):
     slot.unplug("usb")
     assert cli.main(["run"]) == 1
     assert "nicht angeschlossen" in capsys.readouterr().err
+
+
+def test_photos_command(tmp_path, remote, notes, capsys):
+    nas = tmp_path / "fotos"
+    nas.mkdir()
+    remote.photo("u1", "a.jpg", "bild")
+    config.save(Config(photos=[PhotoJob("Handy", str(nas), require_mount=False)]))
+    assert cli.main(["photos", "--dry-run"]) == 0
+    assert "laden: 2026/2026-12/a.jpg" in capsys.readouterr().err and [*nas.iterdir()] == []
+    assert cli.main(["photos", "--job", "Handy"]) == 0
+    assert (nas / "2026" / "2026-12" / "a.jpg").read_text() == "bild"
+    run = last_run()
+    assert (run.mode, run.status, run.new_count) == ("photos", "ok", 1)
+    assert Path(run.log_path).name.startswith("photos-") and notes == []

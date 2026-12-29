@@ -4,14 +4,14 @@ Sichert NAS-Ordner nach Proton Drive, Filen oder auf eine Festplatte am NAS, je 
 bedient und nutzt die offiziellen CLIs beider Anbieter. Backup Hub selbst ist ein privates Projekt, kein offizielles Programm
 von Proton oder Filen, und wird von beiden nicht unterstützt.
 
-Es gibt zwei Arten von Jobs:
+Es gibt drei Arten von Jobs:
 
-| | Backup | Sync |
-|---|---|---|
-| Richtung | NAS → Cloud oder Festplatte | NAS ↔ Cloud |
-| Geänderte Datei | alte Fassung bleibt als Version erhalten | wird auf der anderen Seite übernommen |
-| Gelöschte Datei | bleibt als Version erhalten | wird auf der anderen Seite auch gelöscht |
-| Zweck | Sicherung | an beiden Orten mit denselben Dateien arbeiten |
+| | Backup | Sync | Fotos laden |
+|---|---|---|---|
+| Richtung | NAS → Cloud oder Festplatte | NAS ↔ Cloud | Proton Drive → NAS |
+| Geänderte Datei | alte Fassung bleibt als Version erhalten | wird auf der anderen Seite übernommen | beide Fassungen bleiben |
+| Gelöschte Datei | bleibt als Version erhalten | wird auf der anderen Seite auch gelöscht | bleibt auf dem NAS |
+| Zweck | Sicherung | an beiden Orten mit denselben Dateien arbeiten | Handyfotos aufs NAS holen |
 
 > **Sync ist kein Backup.** Was du auf einer Seite löschst, verschwindet auch auf der anderen und liegt nur noch in den
 > Papierkörben. Für wichtige Ordner richte zusätzlich ein Backup ein; beides geht für denselben NAS-Ordner, nur die
@@ -65,7 +65,7 @@ services:
 - Links steht der Ordner auf dem NAS, rechts immer `/nas/<Name>`. Nur was hier steht, kann Backup Hub sehen.
 - Trag nur Ordner ein, die es schon gibt. Fehlende legt Docker leer an, auf Unraid entsteht dabei eine neue Freigabe.
 - `:ro` am Ende heißt „nur lesen" und genügt für ein Backup. Alte Versionen lassen sich dann herunterladen, aber nicht aufs
-  NAS zurücklegen. Ein Sync braucht Schreibrecht, also die Zeile ohne `:ro`.
+  NAS zurücklegen. Ein Sync und das Laden von Fotos brauchen Schreibrecht, also die Zeile ohne `:ro`.
 
 So wird daraus ein Stack:
 
@@ -182,6 +182,24 @@ docker exec -it backup-hub backup-hub password
 - **Ausgelassen und im Log genannt** werden Symlinks, Proton Docs und Sheets, nicht lesbare Namen und Namen, die auf einer
   Seite Datei und auf der anderen Ordner sind.
 
+## Fotos aus Proton Drive laden
+
+Die Proton-App am Handy sichert deine Fotos in Proton Drive. Ein Foto-Job holt sie von dort aufs NAS, **immer nur in diese Richtung**: In
+Proton Drive wird nichts hochgeladen, geändert oder gelöscht.
+
+**Einrichten:** Job anlegen, als Ziel *Proton Drive* und als Art *Fotos aus Proton Drive laden* wählen, dann einen eigenen Ordner auf dem
+NAS. Er braucht Schreibrecht, seine Zeile im Stack steht also ohne `:ro`. Bei vielen Fotos dauert der erste Lauf Stunden. Du kannst ihn
+jederzeit anhalten, der nächste macht dort weiter.
+
+- **Ablage:** nach Aufnahmedatum in Ordnern wie `2026/2026-12`, im Original. Das Video eines Live-Photos liegt neben dem Bild.
+- **Auf dem NAS kommt nur etwas dazu.** Löschst du ein Foto am Handy oder in Proton Drive, bleibt es auf dem NAS. Ist ein Name schon belegt,
+  heißt das neue Foto `IMG_1 (2).HEIC`.
+- **Aufräumen auf dem NAS hält nicht:** Was du dort löschst, verschiebst oder bearbeitest, lädt der nächste Lauf wieder an seinen Platz.
+- **Geprüft** wird jede Datei mit der Prüfsumme von Proton. Erst dann gilt sie als gesichert.
+- **Nicht dabei:** Alben, mit dir geteilte Fotos und alles, was die Proton-App noch nicht hochgeladen hat.
+- **Noch sicherer:** Leg für denselben Ordner zusätzlich ein Backup auf eine Festplatte an. Ein Sync mit diesem Ordner geht nicht, er würde
+  die Fotos wieder hochladen.
+
 ## Offline-Backup auf eine Festplatte
 
 Eine Platte, die nur zum Sichern am NAS hängt, schützt auch vor Schadsoftware und vor einem gesperrten Cloud-Konto. Backup Hub legt die
@@ -259,11 +277,17 @@ local_path = "/mnt/nas/dokumente"
 remote_path = "/my-files/Dokumente"   # beim Sync der volle Cloud-Pfad
 schedule = "hourly"
 trash_days = 30                   # Tage im NAS-Papierkorb, 0 = unbegrenzt
+
+[[photos]]                        # Fotos aus Proton Drive laden
+name = "Handyfotos"
+local_path = "/mnt/nas/handyfotos"
+schedule = "daily 04:00"
 ```
 
 ```bash
 backup-hub backup --dry-run          # zeigen, was passieren würde
 backup-hub sync --job Dokumente      # einen einzelnen Job ausführen
+backup-hub photos                    # Fotos laden
 backup-hub sync --force              # angehaltene Löschungen freigeben
 BACKUP_HUB_NAS_ROOT=/mnt/nas backup-hub web   # Oberfläche und Zeitpläne auf http://127.0.0.1:8765
 ```

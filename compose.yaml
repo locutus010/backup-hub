@@ -13,7 +13,7 @@ services:
     volumes:
       # Enthält die Anmeldung bei der Cloud im Klartext: nicht als Netzwerkfreigabe anbieten.
       - /mnt/user/appdata/backup-hub:/config
-      # Jede Freigabe einzeln unter /nas. Für ein Backup genügt Lesen (:ro), der Sync muss schreiben.
+      # Jede Freigabe einzeln unter /nas. Für ein Backup genügt Lesen (:ro), Sync und Foto-Jobs müssen schreiben.
       # Trag nur Ordner ein, die es schon gibt: Fehlende legt Docker sonst leer an.
       - /mnt/user/Fotos:/nas/Fotos:ro
       - /mnt/user/Dokumente:/nas/Dokumente

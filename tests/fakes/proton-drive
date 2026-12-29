@@ -10,6 +10,9 @@
  "broken": [], "no_sha1": [], "refuse": [],   # Pfade: list scheitert / keine Prüfsumme / trash lehnt ab
  "refuse_copy": [],                           # Pfade: copy lehnt ab
  "raw_nodes": {"/my-files": [{...}]},         # zusätzliche Knoten in einer Liste
+ "photos": {"KENNUNG": {"name", "text", "taken", "related": [], "hidden": false, "no_sha1": false, "garbled": 0}},
+                                              # Zeitleiste; hidden = Video eines Live-Photos, garbled = so oft kommt Müll an
+ "calls": [],                                 # nur wenn vorhanden: alle Aufrufe werden hier mitgeschrieben
  "approve": true, "login_url": "https://…",   # Ausgang von auth login; ohne approve wartet es
  "logout_fails": false}                       # auth logout scheitert, wie beim Original ohne Netz
 
@@ -72,9 +75,9 @@ def main():
     opts, pos = {}, []
     while rest:
         arg = rest.pop(0)
-        if arg in ("-f", "-d"):
+        if arg == "-c" or arg in ("-f", "-d") and group != "photo":
             opts[arg] = rest.pop(0)
-        elif arg == "-j":
+        elif arg == "-j" or arg == "-d":
             opts[arg] = True
         elif arg.startswith("-"):
             die(f"Unknown option: {arg}")
@@ -100,6 +103,19 @@ def main():
                                    "claimedDigests": digests,
                                    "claimedModificationTime": moment.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"}}
 
+    photos = state.get("photos", {})
+
+    def photo(uid):
+        there = photos[uid]
+        content = there["text"].encode()
+        return {"uid": uid, "name": {"ok": there["name"] is not None, "value": there["name"]}, "type": "photo", "mediaType": "image/jpeg",
+                "activeRevision": {"uid": f"{uid}~1", "claimedSize": len(content),
+                                   "claimedDigests": {} if there.get("no_sha1") else {"sha1": hashlib.sha1(content).hexdigest()}},
+                "photo": {"captureTime": there["taken"], "relatedPhotoNodeUids": there.get("related", []), "tags": []}}
+
+    if "calls" in state:
+        state["calls"].append([group, cmd])
+        save()
     if not state.get("logged_in", True):
         die("You need to login first")
     if state.get("busy", {}).get(cmd, 0) > 0:
@@ -110,6 +126,39 @@ def main():
         state["fail"][cmd] -= 1
         save()
         die(f"{cmd} failed (simulated)")
+    if [group, cmd] == ["photo", "timeline"]:
+        found = [u for u, p in photos.items() if not p.get("hidden")]
+        print(json.dumps([{"missingUid": u} if photos[u].get("missing") else photo(u) if opts.get("-d") else {"nodeUid": u} for u in found]))
+        return
+    if [group, cmd] == ["photo", "download"]:
+        *sources, dest = pos
+        if "-c" not in opts:
+            die("Interactive prompt: conflict strategy missing")
+        uids = [s.removeprefix("/photos/") for s in sources]
+        if any(u not in photos or photos[u].get("missing") for u in uids):  # wie das Original: dann lädt der Aufruf gar nichts
+            print(json.dumps({"transferredItems": 0, "skippedItems": 0, "failedItems": 0, "failures": []}))
+            die("Some items could not be loaded")
+        seen = {}
+        for uid in uids:
+            there = photos[uid]
+            name = re.sub(r'["\\:?<>|*/]', "_", there["name"] or uid)
+            text = there["text"]
+            if there.get("garbled", 0) > 0:
+                there["garbled"] -= 1
+                text = "Müll"
+            if name in seen:  # wie das Original: Gleichnamige überschreiben sich, gemeldet wird trotzdem Erfolg
+                text = seen[name][:len(seen[name]) // 2] + text[len(text) // 2:]
+            seen[name] = text
+            (Path(dest) / name).write_text(text)
+        save()
+        print(json.dumps({"transferredItems": len(uids), "skippedItems": 0, "failedItems": 0, "failures": []}))
+        return
+    if group == "filesystem" and cmd == "info" and pos[0].startswith("/photos/"):
+        uid = pos[0].removeprefix("/photos/")
+        if uid not in photos:
+            die("Some items could not be loaded")
+        print(json.dumps(photo(uid)))
+        return
     if group != "filesystem":
         die(f"Usage: unknown {group}")
 
