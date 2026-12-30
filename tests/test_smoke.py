@@ -2,4 +2,4 @@ import backup_hub
 
 
 def test_package_importable():
-    assert backup_hub.__version__ == "0.8.1"
+    assert backup_hub.__version__ == "0.9.0"
