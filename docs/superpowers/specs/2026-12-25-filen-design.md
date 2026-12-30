@@ -28,6 +28,7 @@ leere Dateien oder Prüfsummen anders behandelt.
 - Beim Anlegen wählst du den Anbieter, danach ist er fest. Ein Wechsel würde den gemerkten Stand gegen eine andere Cloud vergleichen und
   Dateien fälschlich als gelöscht werten.
 - Backup-Ordner und Archiv gibt es je Anbieter. Proton behält seine Einstellung, Filen beginnt mit `/backup/nas` und `/backup/archive`.
+  Seit 2026-12-30 liegen bei beiden Geändertes und Gelöschtes getrennt, siehe `2026-12-30-archiv-getrennt-design.md`.
 - Cloud-Pfade beginnen bei Proton mit `/my-files/`, bei Filen mit `/`. Überschneidungen werden nur innerhalb eines Anbieters geprüft, bei
   Filen ohne Rücksicht auf Groß- und Kleinschreibung.
 - Der gemerkte Stand von Filen-Jobs trägt die Vorsilbe `filen:`, damit gleiche Pfade beider Anbieter nie denselben Eintrag treffen.

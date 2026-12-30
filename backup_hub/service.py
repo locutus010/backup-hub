@@ -360,13 +360,13 @@ class Service:
             cfg.order = list(dict.fromkeys(ids))
             config.save(cfg)
 
-    def update_settings(self, cloud: str, backups: str, archive: str) -> None:
+    def update_settings(self, cloud: str, roots: Roots) -> None:
         with self._cond:
             cfg = load_config()
             if cloud == "filen":
-                cfg.filen = Roots(backups, archive)
+                cfg.filen = roots
             else:
-                cfg.remote_root, cfg.archive_root = backups, archive
+                cfg.remote_root, cfg.archive_root, cfg.deleted_root = roots.backups, roots.archive, roots.deleted
             config.save(cfg)
 
     # --- Anzeigen

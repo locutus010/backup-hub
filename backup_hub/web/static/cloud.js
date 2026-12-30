@@ -126,10 +126,12 @@ export function cloudPanel(id, label, refresh) {
   const slot = h("div");
   const root = h("input", { required: true, spellcheck: "false" });
   const archive = h("input", { required: true, spellcheck: "false" });
+  const deleted = h("input", { required: true, spellcheck: "false" });
   const saved = h("p", { role: "status", hidden: true });
   const save = h("button", {}, "Ordner speichern");
   const folders = h("form", {}, h("h3", {}, "Ordner für Backups"),
-    h("div", { class: "fields" }, field("Backups", root, "Änderst du das, beginnen alle Backups am neuen Ort von vorn."), field("Alte Versionen", archive)),
+    h("div", { class: "fields paths" }, field("Backups", root, "Änderst du das, beginnen alle Backups am neuen Ort von vorn."),
+      field("Alte Versionen", archive, "Frühere Fassungen geänderter Dateien."), field("Gelöschte Dateien", deleted, "Was auf dem NAS gelöscht wurde.")),
     save, saved);
   const program = h("div");
   const more = h("div", { class: "parts", hidden: true }, folders, h("section", {}, h("h3", {}, cli(id)), program));
@@ -147,7 +149,8 @@ export function cloudPanel(id, label, refresh) {
     event.preventDefault();
     save.disabled = true;
     try {
-      await api("PUT", `/api/clouds/${id}/settings`, { remote_root: root.value.trim(), archive_root: archive.value.trim() });
+      await api("PUT", `/api/clouds/${id}/settings`, { remote_root: root.value.trim(), archive_root: archive.value.trim(),
+        deleted_root: deleted.value.trim() });
       saved.textContent = "Ordner gespeichert.";
       saved.className = "note backup";
     } catch (problem) {
@@ -169,7 +172,7 @@ export function cloudPanel(id, label, refresh) {
     }
     if (closed) return;
     more.hidden = cloud.cli.source === "none";
-    if (!filled) [root.value, archive.value] = [cloud.remote_root, cloud.archive_root];
+    if (!filled) [root.value, archive.value, deleted.value] = [cloud.remote_root, cloud.archive_root, cloud.deleted_root];
     filled = true;
     program.replaceChildren(...versions(id, cloud, reload));
     if (!more.hidden && cloud.install.state === "loading") timer = setTimeout(reload, 1000);

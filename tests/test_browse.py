@@ -14,7 +14,7 @@ from backup_hub.filen import FilenClient
 from backup_hub.cloud import CloudError, NotFoundError
 from backup_hub.proton import ProtonClient
 
-ROOT, ARCHIVE = "/my-files/backup/nas", "/my-files/backup/archive"
+ROOT, ARCHIVE = "/my-files/backup/nas", "/my-files/backup/alte-versionen"
 
 
 class World:

@@ -13,7 +13,7 @@ def isolated_dirs(tmp_path, monkeypatch):
 def test_defaults_when_no_file_exists():
     cfg = config.load()
     assert cfg.remote_root == "/my-files/backup/nas"
-    assert cfg.archive_root == "/my-files/backup/archive"
+    assert (cfg.archive_root, cfg.deleted_root) == ("/my-files/backup/alte-versionen", "/my-files/backup/geloeschte-versionen")
     assert cfg.sources == []
 
 
@@ -21,6 +21,7 @@ def test_save_and_load_roundtrip():
     cfg = Config(
         remote_root="/my-files/b/nas",
         archive_root="/my-files/b/archiv",
+        deleted_root="/my-files/b/weg",
         sources=[Source("fotos", "/mnt/nas/fotos", "fotos", require_mount=False)],
     )
     config.save(cfg)
@@ -53,6 +54,9 @@ def test_env_override_wins():
     (Config(sources=[Source("a", "/x", "fotos"), Source("b", "/y", "fotos/2026")]), "überschneiden"),
     (Config(remote_root="/my-files/b", archive_root="/my-files/b/fotos/archiv",
             sources=[Source("a", "/x", "fotos")]), "überschneiden"),
+    (Config(remote_root="/my-files/b", deleted_root="/my-files/b/fotos/weg", sources=[Source("a", "/x", "fotos")]), "überschneiden"),
+    (Config(deleted_root=Config.archive_root), "überschneiden"),
+    (Config(deleted_root="/weg"), "unter /my-files/"),
 ])
 def test_validate_rejects_dangerous_config(cfg, text):
     with pytest.raises(ValueError, match=text):
@@ -204,16 +208,44 @@ remote_path = "/my-files/Doku"
 
 
 def test_filen_roundtrip_and_defaults():
-    assert Config().roots("filen") == Roots("/backup/nas", "/backup/archive")
-    assert Config().roots("proton") == Roots("/my-files/backup/nas", "/my-files/backup/archive")
-    cfg = Config(filen=Roots("/b", "/a"), sources=[Source("q", "/q", "q", cloud="filen")], sync=[filen()])
+    assert Config().roots("filen") == Roots("/backup/nas", "/backup/alte-versionen", "/backup/geloeschte-versionen")
+    assert Config().roots("proton") == Roots("/my-files/backup/nas", "/my-files/backup/alte-versionen", "/my-files/backup/geloeschte-versionen")
+    cfg = Config(filen=Roots("/b", "/a", "/w"), sources=[Source("q", "/q", "q", cloud="filen")], sync=[filen()])
+    config.save(cfg)
+    assert config.load() == cfg
+
+
+@pytest.mark.parametrize("before, archive, deleted", [
+    ("archive", "alte-versionen", "geloeschte-versionen"),  # die Vorgabe bis 0.9.1
+    ("Archiv", "Archiv", "geloeschte-versionen"),  # selbst gewählt, bleibt
+    ("alte-versionen", "alte-versionen", "geloeschte-versionen"),
+])
+def test_settings_from_before_the_split_move_along(before, archive, deleted):
+    config.config_dir().mkdir(parents=True)
+    config.config_path().write_text(f'''
+[general]
+remote_root = "/my-files/backup"
+archive_root = "/my-files/backup/{before}"
+[filen]
+remote_root = "/backup"
+archive_root = "/backup/{before}"
+''')
+    cfg = config.load()
+    assert cfg.roots("proton") == Roots("/my-files/backup", f"/my-files/backup/{archive}", f"/my-files/backup/{deleted}")
+    assert cfg.roots("filen") == Roots("/backup", f"/backup/{archive}", f"/backup/{deleted}")
+    config.save(cfg)
+    assert config.load() == cfg
+
+
+def test_former_default_can_still_be_chosen():
+    cfg = Config(archive_root="/my-files/backup/archive")
     config.save(cfg)
     assert config.load() == cfg
 
 
 def test_same_path_in_both_clouds_never_shares_state():
     """Auch bei Filen kann es einen Ordner namens „my-files“ geben."""
-    cfg = Config(filen=Roots("/my-files/backup/nas", "/my-files/backup/archive"),
+    cfg = Config(filen=Roots("/my-files/backup/nas", "/my-files/backup/alte-versionen", "/my-files/backup/geloeschte-versionen"),
                  sources=[Source("p", "/x", "a"), Source("f", "/y", "a", cloud="filen")],
                  sync=[sync(), filen("t", "/mnt/t", "/my-files/S")])
     config.validate(cfg)
@@ -225,12 +257,12 @@ def test_same_path_in_both_clouds_never_shares_state():
 
 @pytest.mark.parametrize("cfg, text", [
     (Config(sync=[filen("a", "/a", "/Doku"), filen("b", "/b", "/doku/x")]), "überschneiden"),
-    (Config(sync=[filen("a", "/a", "/BACKUP/Archive/x")]), "überschneiden"),
+    (Config(sync=[filen("a", "/a", "/BACKUP/Alte-Versionen/x")]), "überschneiden"),
     (Config(sync=[filen(remote="/")]), "Cloud-Pfad"),
     (Config(sync=[filen(remote="Doku")]), "Cloud-Pfad"),
     (Config(sync=[filen(remote="/a/../b")]), "Cloud-Pfad"),
-    (Config(filen=Roots("backup", "/a")), "Cloud-Pfad"),
-    (Config(filen=Roots("/", "/a")), "Cloud-Pfad"),
+    (Config(filen=Roots("backup", "/a", "/w")), "Cloud-Pfad"),
+    (Config(filen=Roots("/", "/a", "/w")), "Cloud-Pfad"),
     (Config(sync=[SyncPair("s", "/s", "/S", cloud="dropbox")]), "Cloud"),
 ])
 def test_validate_rejects_dangerous_filen_config(cfg, text):

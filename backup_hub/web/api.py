@@ -11,7 +11,7 @@ from typing import Callable, Iterator
 
 from backup_hub import browse, clis, config, disks
 from backup_hub.cloud import CLOUDS, ONLINE, AuthError, CliMissing, Cloud, CloudError, NotFoundError, TargetMissing, TargetProblem
-from backup_hub.config import Job, PhotoJob, Source, SyncPair, nas_folders
+from backup_hub.config import Job, PhotoJob, Roots, Source, SyncPair, nas_folders
 from backup_hub.diff import WORK_DIR
 from backup_hub.login import Connection, FilenLogin, ProtonLogin
 from backup_hub.photos import READ_ONLY
@@ -450,14 +450,14 @@ def clouds(r: Request):
     return {cloud: {"label": info.label, "root": info.root or "/", "photos": info.photos, "cli": clis.state(cloud),
                     "install": r.app.installers[cloud].state(), "connection": r.app.connections[cloud].state(),
                     "login": r.app.logins[cloud].state(), "remote_root": cfg.roots(cloud).backups,
-                    "archive_root": cfg.roots(cloud).archive}
+                    "archive_root": cfg.roots(cloud).archive, "deleted_root": cfg.roots(cloud).deleted}
             for cloud, info in ONLINE.items()}
 
 
 @route("PUT", "/api/clouds/<cloud>/settings")
 def change_settings(r: Request):
-    r.app.service.update_settings(r.params["cloud"], r.text("remote_root").rstrip("/"),
-                                  r.text("archive_root").rstrip("/"))
+    r.app.service.update_settings(r.params["cloud"], Roots(*(r.text(name).rstrip("/") for name in
+                                                              ("remote_root", "archive_root", "deleted_root"))))
     return {}
 
 

@@ -5,14 +5,13 @@ import logging
 import os
 import random
 import shutil
-from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
 
 from backup_hub import browse, config, disks, engine
 from backup_hub.cloud import Cancelled
-from backup_hub.config import Config, Source, SyncPair
+from backup_hub.config import Config, Roots, Source, SyncPair
 from backup_hub.db import Database
 from backup_hub.disks import DiskClient
 from backup_hub.engine import run_backup
@@ -170,7 +169,7 @@ def test_deleted_files_from_before_stay_reachable_and_expire(env, monkeypatch):
     env.run()
     (env.nas / "a.txt").unlink()
     with monkeypatch.context() as before:
-        before.setattr(DiskClient, "info", replace(DiskClient.info, deleted=""))
+        before.setattr(Config, "roots", lambda self, cloud: Roots("/backup-hub/aktuell", "/backup-hub/alte-versionen", "/backup-hub/alte-versionen"))
         env.run(1)
     assert "alte-versionen/docs/2026-12-29_03-00-00/a.txt" in env.files()
     env.run(2)

@@ -138,17 +138,33 @@ def nas_folders(job: Job) -> list[str]:
 
 @dataclass(frozen=True)
 class Roots:
-    """Wo Backups und alte Versionen eines Anbieters liegen."""
+    """Wo Backups, frühere Fassungen und Gelöschtes eines Anbieters liegen."""
 
     backups: str
     archive: str
+    deleted: str
+
+
+FORMER_ARCHIVE = {"proton": "/my-files/backup/archive", "filen": "/backup/archive"}  # Vorgabe bis 0.9.1, für beides zusammen
+
+
+def _roots(cloud: str, saved: dict) -> Roots:
+    info = CLOUDS[cloud]
+    backups, archive = saved.get("remote_root", info.backups), saved.get("archive_root", info.archive)
+    if "deleted_root" in saved:
+        return Roots(backups, archive, saved["deleted_root"])
+    # Von vor der Trennung: Die alte Vorgabe zieht um, ein selbst gewählter Ordner bleibt. Gelöschtes kommt daneben.
+    if archive == FORMER_ARCHIVE[cloud]:
+        archive = info.archive
+    return Roots(backups, archive, f"{archive.rstrip('/').rsplit('/', 1)[0]}/{info.deleted.rsplit('/', 1)[1]}")
 
 
 @dataclass
 class Config:
-    remote_root: str = CLOUDS["proton"].backups  # diese beiden gelten für Proton
+    remote_root: str = CLOUDS["proton"].backups  # diese drei gelten für Proton
     archive_root: str = CLOUDS["proton"].archive
-    filen: Roots = Roots(CLOUDS["filen"].backups, CLOUDS["filen"].archive)
+    deleted_root: str = CLOUDS["proton"].deleted
+    filen: Roots = Roots(CLOUDS["filen"].backups, CLOUDS["filen"].archive, CLOUDS["filen"].deleted)
     sources: list[Source] = field(default_factory=list)
     sync: list[SyncPair] = field(default_factory=list)
     photos: list[PhotoJob] = field(default_factory=list)
@@ -164,8 +180,8 @@ class Config:
 
     def roots(self, cloud: str) -> Roots:
         if cloud == "disk":
-            return Roots(CLOUDS["disk"].backups, CLOUDS["disk"].archive)
-        return self.filen if cloud == "filen" else Roots(self.remote_root, self.archive_root)
+            return Roots(CLOUDS["disk"].backups, CLOUDS["disk"].archive, CLOUDS["disk"].deleted)
+        return self.filen if cloud == "filen" else Roots(self.remote_root, self.archive_root, self.deleted_root)
 
     def job(self, job_id: str) -> Job:
         for job in self.jobs:
@@ -184,12 +200,13 @@ def load(path: Path | None = None) -> Config:
         return Config()
     data = tomllib.loads(path.read_text())
     general = data.get("general", {})
-    filen = data.get("filen", {})
+    proton = _roots("proton", general)
     keep_days = int(general.get("archive_keep_days", Source.keep_days))  # früher für alle gemeinsam
     return Config(
-        remote_root=general.get("remote_root", Config.remote_root),
-        archive_root=general.get("archive_root", Config.archive_root),
-        filen=Roots(filen.get("remote_root", Config.filen.backups), filen.get("archive_root", Config.filen.archive)),
+        remote_root=proton.backups,
+        archive_root=proton.archive,
+        deleted_root=proton.deleted,
+        filen=_roots("filen", data.get("filen", {})),
         sources=[Source(**({"keep_days": keep_days} | s)) for s in data.get("sources", [])],
         sync=[SyncPair(**s) for s in data.get("sync", [])],
         photos=[PhotoJob(**p) for p in data.get("photos", [])],
@@ -214,8 +231,9 @@ def validate(cfg: Config) -> None:
         if len({name.casefold() for name in names}) != len(names) or any(name and ("/" in name or not _plain(name)) for name in names):
             raise ValueError(f"Die Unterordner von „{s.name}“ im Backup sind nicht eindeutig oder ungültig.")
     for cloud in CLOUDS:
-        _check_cloud_path(cloud, cfg.roots(cloud).backups)
-        _check_cloud_path(cloud, cfg.roots(cloud).archive)
+        roots = cfg.roots(cloud)
+        for path in (roots.backups, roots.archive, roots.deleted):
+            _check_cloud_path(cloud, path)
     for job in cfg.jobs:
         if schedules.parse(job.schedule).kind == "connect" and job.cloud != "disk":
             raise ValueError("„Bei jedem Anschließen“ geht nur bei einem Backup auf eine Platte.")
@@ -231,7 +249,7 @@ def validate(cfg: Config) -> None:
     for cloud, disk in {(name, "") for name in CLOUDS} | {(s.cloud, s.disk) for s in cfg.sources}:
         info, roots = CLOUDS[cloud], cfg.roots(cloud)
         paths = [f"{roots.backups.rstrip('/')}/{s.remote_path.strip('/')}/" for s in cfg.sources if (s.cloud, s.disk) == (cloud, disk)]
-        paths += [roots.archive.rstrip("/") + "/"]
+        paths += [roots.archive.rstrip("/") + "/", roots.deleted.rstrip("/") + "/"]
         paths += [p.remote_path.rstrip("/") + "/" for p in cfg.sync if p.cloud == cloud]
         _no_overlap("Cloud-Pfade", paths, info.folds_case)
 
@@ -295,8 +313,9 @@ def save(cfg: Config, path: Path | None = None) -> None:
         "general": {
             "remote_root": cfg.remote_root,
             "archive_root": cfg.archive_root,
+            "deleted_root": cfg.deleted_root,
         } | ({"order": [job.id for job in cfg.jobs]} if cfg.order else {}),
-        "filen": {"remote_root": cfg.filen.backups, "archive_root": cfg.filen.archive},
+        "filen": {"remote_root": cfg.filen.backups, "archive_root": cfg.filen.archive, "deleted_root": cfg.filen.deleted},
         # Ohne weitere Ordner bleibt die Datei auch für ältere Versionen lesbar.
         "sources": [{k: v for k, v in asdict(s).items() if v or k not in ("folder", "more")} for s in cfg.sources],
         "sync": [asdict(s) for s in cfg.sync],

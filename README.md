@@ -155,8 +155,12 @@ docker exec -it backup-hub backup-hub password
 ## So arbeitet das Backup
 
 - Der erste Lauf kann Tage dauern. Du kannst ihn anhalten oder den Container neu starten, danach geht es weiter.
-- **Alte Versionen** liegen im Ordner für alte Versionen in deiner Cloud und belegen dort Platz. Je Job stellst du ein, wie
-  lange sie bleiben. Danach kommen sie in den Papierkorb der Cloud und zählen weiter, bis er geleert wird.
+- **Alte Versionen** liegen neben den Backups in deiner Cloud und belegen dort Platz: frühere Fassungen geänderter Dateien unter
+  `alte-versionen`, auf dem NAS gelöschte Dateien unter `geloeschte-versionen`, beide nach Job und Zeitpunkt des Laufs geordnet. Je
+  Job stellst du ein, wie lange sie bleiben. Danach kommen sie in den Papierkorb der Cloud und zählen weiter, bis er geleert wird.
+- **Bis 0.9.1** lag bei Proton Drive und Filen beides zusammen unter `archive`. Das bleibt dort, lässt sich weiter zurückholen und läuft
+  wie eingestellt ab. Brauchst du es nicht mehr, kannst du den Ordner `archive` in der Cloud löschen, Backup Hub nimmt die Einträge beim
+  nächsten Lauf des Jobs aus der Liste.
 - Versionen gibt es ab dem ersten Lauf mit Backup Hub, nicht rückwirkend.
 - **Wiederherstellen** überschreibt nie. Ist der Name belegt, liegt die alte Fassung als `Brief (Stand 2026-12-19 03-00).txt`
   daneben.
@@ -254,8 +258,8 @@ Dateien dort als normale Ordner ab, lesbar an jedem Rechner.
 
 - **Groß- und Kleinschreibung:** Für Filen sind `Foto.jpg` und `foto.jpg` im selben Ordner dieselbe Datei. Liegen auf dem NAS
   beide, sichert das Backup eine davon und meldet die andere als Fehler. Der Sync lässt beide aus und nennt sie im Log.
-- **Alte Versionen:** Die bisherige Datei zieht ins Archiv um, dann kommt die neue. Scheitert der Upload dazwischen, liegt sie
-  bis zum nächsten Lauf nur im Archiv.
+- **Alte Versionen:** Die bisherige Datei zieht nach `alte-versionen` um, dann kommt die neue. Scheitert der Upload dazwischen, liegt
+  sie bis zum nächsten Lauf nur dort.
 - **Prüfung:** Filen nennt keine Prüfsummen. Ob eine Datei schon in der Cloud ist, erkennt das Backup an Größe und
   Änderungsdatum, der Sync lädt sie im Zweifel zum Vergleich herunter.
 - **Cloud wechseln:** Ein Job bleibt bei seinem Anbieter. Für den anderen legst du einen neuen Job an.
@@ -275,11 +279,13 @@ Die Jobs stehen in `~/.config/backup-hub/config.toml`:
 ```toml
 [general]
 remote_root = "/my-files/backup/nas"
-archive_root = "/my-files/backup/archive"
+archive_root = "/my-files/backup/alte-versionen"
+deleted_root = "/my-files/backup/geloeschte-versionen"
 
 [filen]                           # dasselbe für Jobs mit Filen
 remote_root = "/backup/nas"
-archive_root = "/backup/archive"
+archive_root = "/backup/alte-versionen"
+deleted_root = "/backup/geloeschte-versionen"
 
 [[sources]]                       # Backup
 name = "Fotos"

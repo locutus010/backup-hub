@@ -102,7 +102,7 @@ class Env:
         return {p.removeprefix(ROOT + "/"): v[-1] for p, v in self.remote.files.items() if p.startswith(ROOT + "/")}
 
     def archived(self):
-        return {p for p in self.remote.files if "/archive/" in p}
+        return {p for p in self.remote.files if "-versionen/" in p}
 
     def browse(self, action, *args):
         with closing(service.open_db()) as db, client_for(self.job) as client:

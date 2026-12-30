@@ -18,8 +18,9 @@ from backup_hub.proton import ProtonClient
 LOG = logging.getLogger("test")
 NOW = datetime(2026, 12, 23, 3, 0, 0)
 NAS = "/my-files/backup/nas/docs"
-ARCHIV = "/my-files/backup/archive"
-OLD = f"{ARCHIV}/docs/2026-12-23_03-00-00"
+ARCHIV, WEG = "/my-files/backup/alte-versionen", "/my-files/backup/geloeschte-versionen"
+FORMER = "/my-files/backup/archive"  # bis 0.9.1 für beides
+OLD, GONE = f"{ARCHIV}/docs/2026-12-23_03-00-00", f"{WEG}/docs/2026-12-23_03-00-00"
 
 
 class Env:
@@ -207,7 +208,7 @@ def test_deleted_file_moves_to_archive_with_all_versions(env):
     (env.src / "sub" / "b.txt").unlink()
     assert env.run().deleted == 1
     assert [(v.kind, v.size) for v in env.db.versions(env.job, "sub/b.txt")] == [("deleted", 3), ("changed", 4)]
-    assert env.remote.files[f"{OLD}/sub/b.txt"] == ["welt", "neu"]
+    assert env.remote.files[f"{GONE}/sub/b.txt"] == ["welt", "neu"]
     assert f"{NAS}/sub/b.txt" not in env.remote.files
     assert "sub/b.txt" not in env.db.entries(NAS)
 
@@ -312,7 +313,7 @@ def test_picture_without_possible_thumbnail_is_backed_up_like_any_other(env, cap
     result = env.run()
     assert (result.status, result.changed, result.failed) == ("ok", 1, 0)
     assert env.remote.files[f"{NAS}/bild.tif"][-1] == "eins, bearbeitet"
-    assert [v[-1] for path, v in env.remote.files.items() if "/archive/" in path] == ["eins"]
+    assert [v[-1] for path, v in env.remote.files.items() if path.startswith(ARCHIV)] == ["eins"]
     assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
     assert env.run().new == 0
 
@@ -464,6 +465,89 @@ def test_retention_per_job(env, keep_days, survivors):
     assert other in env.remote.folders
 
 
+def test_deleted_files_expire_in_their_own_folder(env):
+    env.cfg.sources[0].keep_days = 5
+    env.run()
+    (env.src / "sub/b.txt").unlink()
+    env.run()
+    assert env.remote.files[f"{GONE}/sub/b.txt"] == ["welt"]
+    env.run(now=NOW + timedelta(days=4))
+    assert f"{GONE}/sub/b.txt" in env.remote.files
+    env.run(now=NOW + timedelta(days=6))
+    assert f"{GONE}/sub/b.txt" not in env.remote.files and env.db.versions(env.job, "sub/b.txt") == []
+
+
+def before_split(env):
+    """Der Stand bis 0.9.1: Geändertes und Gelöschtes zusammen in archive."""
+    env.run()
+    env.cfg.archive_root = env.cfg.deleted_root = FORMER
+    env.change("a.txt", "neuer")
+    (env.src / "sub/b.txt").unlink()
+    env.run()
+    env.cfg.archive_root, env.cfg.deleted_root = ARCHIV, WEG
+    return f"{FORMER}/docs/{OLD.rsplit('/', 1)[1]}"
+
+
+def test_versions_in_the_former_archive_stay_until_they_expire(env):
+    old = before_split(env)
+    foreign = f"{FORMER}/docs/2026-01-01_03-00-00"  # nicht von diesem Job verzeichnet
+    env.remote.put(f"{foreign}/x.txt", "x")
+    env.cfg.sources[0].keep_days = 5
+    env.run(now=NOW + timedelta(days=4))
+    assert {f"{old}/a.txt", f"{old}/sub/b.txt"} <= set(env.remote.files)
+    assert len(env.db.versions_below(env.job, "")) == 2
+    env.run(now=NOW + timedelta(days=6))
+    assert not [p for p in env.remote.files if p.startswith(old)] and f"{foreign}/x.txt" in env.remote.files
+    assert env.db.versions_below(env.job, "") == []
+
+
+@pytest.mark.parametrize("keep_days", [0, 90])
+def test_archive_removed_by_hand_leaves_the_list_too(env, keep_days):
+    before_split(env)
+    env.cfg.sources[0].keep_days = keep_days
+    env.change("a.txt", "dritte")
+    env.run(now=NOW + timedelta(days=1))
+    assert len(env.db.versions_below(env.job, "")) == 3
+    env.remote.drop(FORMER)
+    assert env.run(now=NOW + timedelta(days=2)).status == "ok"
+    assert [v.archive_path for v in env.db.versions_below(env.job, "")] == [f"{ARCHIV}/docs/2026-12-24_03-00-00/a.txt"]
+
+
+def test_unclear_answer_does_not_empty_the_list(env, monkeypatch):
+    """Weder ein Fehler beim Auflisten noch ein Konto ohne den Backup-Ordner heißt, dass das Archiv gelöscht wurde."""
+    before_split(env)
+    nodes = ProtonClient._nodes
+
+    def broken(self, path):
+        if path.startswith(FORMER):
+            raise CloudError("fetch failed")
+        return nodes(self, path)
+
+    with monkeypatch.context() as m:
+        m.setattr(ProtonClient, "_nodes", broken)
+        assert env.run().status == "ok"
+    assert len(env.db.versions_below(env.job, "")) == 2
+    env.remote.drop("/my-files/backup")
+    env.run()
+    assert len(env.db.versions_below(env.job, "")) == 2
+    (env.src / "neu.txt").write_text("legt den Ordner des Jobs neu an")
+    assert env.run(now=NOW + timedelta(days=1)).new == 1
+    assert len(env.db.versions_below(env.job, "")) == 2
+
+
+def test_version_missing_in_the_archive_is_saved_again(env):
+    """Der Upload scheiterte nach der Kopie, dann löscht jemand das Archiv: Die alte Fassung darf nicht ungesichert überschrieben werden."""
+    env.run()
+    env.change("a.txt", "neuer")
+    env.remote.patch(fail={"upload": 99})
+    env.run()
+    assert env.remote.files[f"{OLD}/a.txt"] == ["hallo"]
+    env.remote.drop(ARCHIV)
+    env.remote.patch(fail={})
+    assert env.run(now=NOW + timedelta(days=1)).changed == 1
+    assert env.remote.files[f"{ARCHIV}/docs/2026-12-24_03-00-00/a.txt"] == ["hallo"]
+
+
 def test_progress_reports_start_and_end(env):
     seen = []
     env.run(on_progress=seen.append)
@@ -472,7 +556,8 @@ def test_progress_reports_start_and_end(env):
 
 # --- Filen: verschieben statt kopieren, keine Prüfsummen, kein Unterschied zwischen Groß- und Kleinschreibung
 
-FNAS, FOLD = "/backup/nas/docs", "/backup/archive/docs/2026-12-23_03-00-00"
+FNAS, FOLD = "/backup/nas/docs", "/backup/alte-versionen/docs/2026-12-23_03-00-00"
+FGONE = "/backup/geloeschte-versionen/docs/2026-12-23_03-00-00"
 FKEY = f"filen:{FNAS}"
 
 
@@ -507,7 +592,7 @@ def test_filen_moves_old_version_before_upload(fenv):
     assert (version.kind, version.size, version.archive_path) == ("changed", 5, f"{FOLD}/a.txt")
     (fenv.src / "sub/b.txt").unlink()
     assert fenv.run().deleted == 1
-    assert fenv.remote.files[f"{FOLD}/sub/b.txt"] == ["welt"] and fenv.remote.trashed == {}
+    assert fenv.remote.files[f"{FGONE}/sub/b.txt"] == ["welt"] and fenv.remote.trashed == {}
 
 
 def test_filen_keeps_file_when_archive_fails(fenv):
@@ -569,14 +654,14 @@ def test_case_twin_of_indexed_file_never_replaces_it(fenv):
     (fenv.src / "a.txt").unlink()
     result = fenv.run()  # jetzt ist der Platz frei
     assert (result.deleted, result.new, result.failed) == (1, 1, 1)
-    assert fenv.remote.files[f"{FNAS}/A.txt"] == ["Zwilling"] and fenv.remote.files[f"{FOLD}/a.txt"] == ["hallo"]
+    assert fenv.remote.files[f"{FNAS}/A.txt"] == ["Zwilling"] and fenv.remote.files[f"{FGONE}/a.txt"] == ["hallo"]
 
 
 def test_case_rename_of_folder_keeps_old_versions(fenv):
     fenv.run()
     os.rename(fenv.src / "sub", fenv.src / "Sub")
     fenv.change("Sub/b.txt", "neu")
-    assert (fenv.run().status, fenv.remote.files[f"{FOLD}/sub/b.txt"]) == ("ok", ["welt"])
+    assert (fenv.run().status, fenv.remote.files[f"{FGONE}/sub/b.txt"]) == ("ok", ["welt"])
     assert [v for p, v in fenv.remote.files.items() if p.lower() == f"{FNAS}/sub/b.txt"] == [["neu"]]
     assert fenv.run().status == "ok"
 
@@ -598,6 +683,16 @@ def test_filen_cleanup_uses_the_trash(fenv):
     fenv.run()
     fenv.run(now=NOW + timedelta(days=100))
     assert f"{FOLD}/a.txt" in fenv.remote.trashed and fenv.db.versions(fenv.job, "a.txt") == []
+
+
+def test_filen_keeps_deleted_files_apart(fenv):
+    fenv.run()
+    fenv.change("a.txt", "neuer")
+    (fenv.src / "sub/b.txt").unlink()
+    fenv.run()
+    assert (fenv.remote.files[f"{FOLD}/a.txt"], fenv.remote.files[f"{FGONE}/sub/b.txt"]) == (["hallo"], ["welt"])
+    fenv.run(now=NOW + timedelta(days=100))
+    assert set(fenv.remote.files) == {f"{FNAS}/a.txt"} and fenv.db.versions_below(fenv.job, "") == []
 
 
 def test_filen_without_login_changes_nothing(fenv, tmp_path):

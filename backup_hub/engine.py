@@ -278,7 +278,7 @@ class _Run:
         self.result = RunResult()
         self.total = self.done = 0
         self.present: dict[str, dict[str, Node]] = {}  # Cloud-Ordner -> Name -> Datei
-        self.roots: dict[str, bool] = {}  # gibt es den Cloud-Ordner des Jobs schon?
+        self.roots: dict[str, bool] = {}  # gab es den Cloud-Ordner des Jobs schon vor dem ersten Upload?
 
     def execute(self, deletions: list[_Gone], uploads: list[_Upload]) -> RunResult:
         self.total = len(deletions) + len(uploads)
@@ -357,8 +357,7 @@ class _Run:
         return f"{archive_dir(self.cfg.roots(src.cloud).archive, src.remote_path, self.now)}/{relpath}"
 
     def _deleted_path(self, src: Source, relpath: str) -> str:
-        root = self.client.info.deleted or self.cfg.roots(src.cloud).archive
-        return f"{archive_dir(root, src.remote_path, self.now)}/{relpath}"
+        return f"{archive_dir(self.cfg.roots(src.cloud).deleted, src.remote_path, self.now)}/{relpath}"
 
     def _add_version(self, src: Source, relpath: str, kind: str, size: int, sha1: str = "", modified: str = "",
                      archived: str | None = None) -> None:
@@ -372,7 +371,8 @@ class _Run:
         newest = next(iter(self.db.versions(up.src.id, up.relpath)), None)
         uploaded_at = self.db.uploaded_at(index_key(self.cfg, up.src), up.relpath)
         # Eine ältere Kopie gleichen Inhalts zählt nicht, sie würde zu früh aufgeräumt.
-        return bool(node.sha1 and newest and uploaded_at and newest.sha1 == node.sha1 and newest.replaced_at >= uploaded_at)
+        return bool(node.sha1 and newest and uploaded_at and newest.sha1 == node.sha1 and newest.replaced_at >= uploaded_at
+                    and self.client.exists(newest.archive_path))  # jemand könnte das Archiv geleert haben
 
     # --- Gelöschtes
 
@@ -420,12 +420,15 @@ class _Run:
             except CloudError as exc:
                 self.fail(self._target(up.src, up.relpath), exc)
 
-    def _in_cloud(self, src: Source, remote_dir: str) -> dict[str, Node]:
-        """Vorhandene Dateien des Ordners. Beim Erstupload gibt es nichts aufzulisten."""
+    def _had_backup(self, src: Source) -> bool:
         root = cloud_root(self.cfg, src)
         if root not in self.roots:
             self.roots[root] = self.client.exists(root)
-        if self.roots[root] and remote_dir not in self.present:
+        return self.roots[root]
+
+    def _in_cloud(self, src: Source, remote_dir: str) -> dict[str, Node]:
+        """Vorhandene Dateien des Ordners. Beim Erstupload gibt es nichts aufzulisten."""
+        if self._had_backup(src) and remote_dir not in self.present:
             found: dict[str, Node] = {}
 
             def step() -> None:
@@ -461,7 +464,7 @@ class _Run:
                     replaced[node.uid] = up, node
                 else:
                     ready.append(up)
-            except OSError as exc:
+            except (OSError, CloudError) as exc:
                 self.fail(self._target(up.src, up.relpath), exc)
         if not replaced:
             return ready
@@ -498,29 +501,43 @@ class _Run:
     # --- Aufräumen
 
     def _cleanup(self, src: Source) -> None:
-        if src.keep_days == 0:
-            return
-        for root in filter(None, (self.cfg.roots(src.cloud).archive, self.client.info.deleted)):
-            self._clean_folder(src, f"{root.rstrip('/')}/{src.remote_path.strip('/')}")
-
-    def _clean_folder(self, src: Source, folder: str) -> None:
-        cutoff = self.now - timedelta(days=src.keep_days)
-        try:
-            for node in self.client.nodes(folder):
+        roots, known = self.cfg.roots(src.cloud), {}  # Ordner des Jobs im Archiv -> Läufe, deren Fassungen der Index kennt
+        for version in self.db.versions_below(src.id, ""):
+            run = version.archive_path.rsplit("/", version.relpath.count("/") + 1)[0]
+            known.setdefault(run.rsplit("/", 1)[0], set()).add(run)
+        current = {f"{root.rstrip('/')}/{src.remote_path.strip('/')}" for root in (roots.archive, roots.deleted)}
+        for folder in sorted(known.keys() | (current if src.keep_days else set())):
+            try:
                 try:
-                    moment = datetime.strptime(node.name or "", ARCHIVE_FORMAT)
-                except ValueError:
+                    nodes = self.client.nodes(folder)
+                except NotFoundError:
+                    if folder in known:
+                        self._forget_versions(src, folder)
                     continue
-                if node.kind == "folder" and moment < cutoff:
-                    path = f"{folder}/{node.name}"
-                    self.client.trash(path)
-                    self.db.drop_versions(src.id, path)
-                    self.log.info("Alte Versionen %s: %s", "endgültig gelöscht" if self.client.info.local
-                                  else "in den Papierkorb verschoben", path)
-        except NotFoundError:
-            pass
-        except CloudError as exc:
-            self.log.warning("Archiv-Aufräumen übersprungen: %s", exc)
+                # An einem früheren Ort des Archivs gehört dem Job nur, was der Index kennt.
+                self._clean_folder(src, folder, nodes, None if folder in current else known[folder])
+            except CloudError as exc:
+                self.log.warning("Archiv-Aufräumen übersprungen: %s", exc)
+
+    def _clean_folder(self, src: Source, folder: str, nodes: list[Node], own: set[str] | None) -> None:
+        cutoff = self.now - timedelta(days=src.keep_days)
+        for node in nodes:
+            path = f"{folder}/{node.name}"
+            try:
+                moment = datetime.strptime(node.name or "", ARCHIVE_FORMAT)
+            except ValueError:
+                continue
+            if src.keep_days and node.kind == "folder" and moment < cutoff and (own is None or path in own):
+                self.client.trash(path)
+                self.db.drop_versions(src.id, path)
+                self.log.info("Alte Versionen %s: %s", "endgültig gelöscht" if self.client.info.local
+                              else "in den Papierkorb verschoben", path)
+
+    def _forget_versions(self, src: Source, folder: str) -> None:
+        """Den Ordner hat jemand von Hand gelöscht. Fehlte auch das Backup selbst, ist es eher ein anderes Konto."""
+        if self._had_backup(src):
+            self.db.drop_versions(src.id, folder)
+            self.log.info("Alte Versionen gibt es dort nicht mehr, sie stehen nicht länger in der Liste: %s", folder)
 
 
 def _amount(size: int) -> str:

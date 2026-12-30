@@ -282,16 +282,19 @@ def test_run_details_and_paging(web):
 
 def test_settings(web, nas):
     assert web("GET", "/api/settings")[1] == {"nas_root": str(nas)}
-    assert web("GET", "/api/clouds")[1]["proton"]["archive_root"] == "/my-files/backup/archive"
-    values = {"remote_root": "/my-files/x/nas", "archive_root": "/my-files/x/alt"}
+    assert web("GET", "/api/clouds")[1]["proton"]["archive_root"] == "/my-files/backup/alte-versionen"
+    values = {"remote_root": "/my-files/x/nas", "archive_root": "/my-files/x/alt", "deleted_root": "/my-files/x/weg"}
     assert web("PUT", "/api/clouds/proton/settings", values)[0] == 200
-    assert web("PUT", "/api/clouds/filen/settings", {"remote_root": "/x/nas", "archive_root": "/x/alt/"})[0] == 200
+    assert web("PUT", "/api/clouds/filen/settings", {"remote_root": "/x/nas", "archive_root": "/x/alt/", "deleted_root": "/x/weg/"})[0] == 200
     cfg = config.load()
-    assert (cfg.archive_root, cfg.filen.archive) == ("/my-files/x/alt", "/x/alt")
-    assert web("GET", "/api/clouds")[1]["filen"]["archive_root"] == "/x/alt"
+    assert cfg.roots("proton") == config.Roots("/my-files/x/nas", "/my-files/x/alt", "/my-files/x/weg")
+    assert cfg.filen == config.Roots("/x/nas", "/x/alt", "/x/weg")
+    shown = web("GET", "/api/clouds")[1]["filen"]
+    assert (shown["archive_root"], shown["deleted_root"]) == ("/x/alt", "/x/weg")
     for bad in ("/etc", "/my-files/../x", "/my-files/"):
         assert web("PUT", "/api/clouds/proton/settings", values | {"archive_root": bad})[0] == 400
-    assert web("PUT", "/api/clouds/filen/settings", {"remote_root": "x", "archive_root": "/x/alt"})[0] == 400
+        assert web("PUT", "/api/clouds/proton/settings", values | {"deleted_root": bad})[0] == 400
+    assert web("PUT", "/api/clouds/filen/settings", {"remote_root": "x", "archive_root": "/x/alt", "deleted_root": "/x/weg"})[0] == 400
 
 
 def test_order_of_jobs(web, nas):

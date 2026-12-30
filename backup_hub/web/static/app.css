@@ -145,6 +145,7 @@ details ul { max-height: 18rem; overflow: auto; padding: .25rem 0 .25rem 1.1rem;
 
 /* Formulare */
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 1rem; margin: 1rem 0; align-items: start; }
+.fields.paths { grid-template-columns: minmax(0, 32rem); }
 .field > label { display: block; color: var(--soft); font-size: .9375rem; margin-bottom: .25rem; }
 .field .hint { font-size: .875rem; color: var(--soft); margin-top: .3rem; overflow-wrap: anywhere; }
 .folders li + li { margin-top: .5rem; } .folders .icon { flex: none; } .folders .icon svg { stroke-width: 1.4; } .field > button.plain { margin-top: .4rem; }

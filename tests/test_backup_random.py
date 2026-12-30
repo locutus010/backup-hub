@@ -134,6 +134,8 @@ def test_every_saved_version_stays_reachable(tmp_path, monkeypatch, kind, seed):
 
         versions = db.versions_below(src.id, "")
         assert all(cloud.real(v.archive_path) in cloud.files for v in versions)
+        roots = cfg.roots(src.cloud)
+        assert all(v.archive_path.startswith({"changed": roots.archive, "deleted": roots.deleted}[v.kind] + "/") for v in versions)
         reachable = {(fold(v.relpath), cloud.files[cloud.real(v.archive_path)][-1][0]) for v in versions} | set(mirror().items())
         lost = {(p, t) for p, texts in saved.items() for t in texts} - reachable
         assert not lost, f"Runde {round_}"
