@@ -241,8 +241,10 @@ Dateien dort als normale Ordner ab, lesbar an jedem Rechner.
 - **Start:** „Bei jedem Anschließen", nach Zeitplan oder von Hand. Fehlt die Platte zum Termin, wartet der Job und startet, sobald sie da
   ist. Bemerkt wird sie innerhalb weniger Sekunden.
 - **Aushängen** machst du in Unraid. Links in der Leiste steht, ob die Platte gerade benutzt wird.
-- **Auf der Platte** liegt der aktuelle Stand unter `backup-hub/aktuell`, frühere Fassungen unter `backup-hub/alte-versionen`. Abgelaufene
-  Fassungen werden endgültig gelöscht, einen Papierkorb gibt es dort nicht.
+- **Auf der Platte** liegt der aktuelle Stand unter `backup-hub/aktuell`, frühere Fassungen geänderter Dateien unter
+  `backup-hub/alte-versionen` und auf dem NAS gelöschte Dateien unter `backup-hub/geloeschte-versionen`, beide nach Job und Zeitpunkt
+  des Laufs geordnet. Abgelaufenes wird endgültig gelöscht, einen Papierkorb gibt es dort nicht. Was Backup Hub bis 0.9.0 als gelöscht
+  abgelegt hat, bleibt in `alte-versionen`, bis es abläuft.
 - **Jeder Lauf sieht nach, was wirklich auf der Platte ist.** Fehlt dort etwas oder hat es die falsche Größe, kopiert er es neu.
 - **Ein Job gehört zu einer Platte.** Für eine zweite legst du einen zweiten Job an.
 - **Nicht verschlüsselt:** Wer die Platte hat, kann alles lesen. Dagegen hilft nur eine verschlüsselt formatierte Platte.

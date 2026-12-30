@@ -5,6 +5,7 @@ import logging
 import os
 import random
 import shutil
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -67,8 +68,8 @@ def test_first_second_and_changed_run(env):
     env.write("a.txt", "neu!", 1_700_000_100)
     (env.nas / "tief/b.txt").unlink()
     assert counts(env.run(1)) == ("ok", 0, 1, 1, 0)
-    old = "alte-versionen/docs/2026-12-29_03-00-00"
-    assert env.files() == {"aktuell/docs/a.txt": "neu!", f"{old}/a.txt": "eins", f"{old}/tief/b.txt": "zwei"}
+    assert env.files() == {"aktuell/docs/a.txt": "neu!", "alte-versionen/docs/2026-12-29_03-00-00/a.txt": "eins",
+                           "geloeschte-versionen/docs/2026-12-29_03-00-00/tief/b.txt": "zwei"}
 
 
 def test_versions_can_be_fetched_and_restored(env, tmp_path):
@@ -145,6 +146,40 @@ def test_expired_versions_make_room_first(env, monkeypatch):
     assert env.run(20).status == "ok"
     assert env.files()["aktuell/docs/a.txt"] == "dritte"
     assert [v.archive_path.split("/")[-2] for v in env.db.versions("j1", "a.txt")] == ["2027-01-17_03-00-00"]
+
+
+@pytest.mark.parametrize("change", [True, False])
+def test_expired_deleted_files_go_too(env, change):
+    """Auch wenn es auf der Platte noch gar keine geänderten Dateien gibt."""
+    env.src.keep_days = 5
+    env.run()
+    (env.nas / "tief/b.txt").unlink()
+    if change:
+        env.write("a.txt", "zweite Fassung", 1_700_000_100)
+    env.run(1)
+    assert len(env.files()) == 2 + change
+    env.run(5)
+    assert len(env.files()) == 2 + change
+    env.run(20)
+    assert env.files().keys() == {"aktuell/docs/a.txt"} and env.db.versions_below("j1", "") == []
+
+
+def test_deleted_files_from_before_stay_reachable_and_expire(env, monkeypatch):
+    """Bis 0.9.0 lag Gelöschtes auf der Platte bei den alten Versionen."""
+    env.src.keep_days = 5
+    env.run()
+    (env.nas / "a.txt").unlink()
+    with monkeypatch.context() as before:
+        before.setattr(DiskClient, "info", replace(DiskClient.info, deleted=""))
+        env.run(1)
+    assert "alte-versionen/docs/2026-12-29_03-00-00/a.txt" in env.files()
+    env.run(2)
+    with env.client() as client:
+        [version] = browse.history(env.cfg, env.src, env.db, client, "a.txt")
+        browse.restore(env.cfg, env.src, env.db, client, "a.txt", version["id"])
+    assert (env.nas / "a.txt").read_text() == "eins"
+    env.run(20)
+    assert env.files().keys() == {"aktuell/docs/a.txt", "aktuell/docs/tief/b.txt"}
 
 
 def test_disk_pulled_during_the_run_ends_it(env, monkeypatch):
@@ -250,6 +285,7 @@ def test_every_saved_version_stays_reachable(env, monkeypatch, seed):
             saved.setdefault(name, set()).add(text)
         place = lambda v: env.slot.root / "platte" / v.archive_path.lstrip("/")
         assert all(place(v).is_file() for v in versions)
+        assert all(v.archive_path.split("/")[2] == {"changed": "alte-versionen", "deleted": "geloeschte-versionen"}[v.kind] for v in versions)
         reachable = {(v.relpath, place(v).read_text()) for v in versions} | set(now.items())
         lost = {(n, t) for n, texts in saved.items() for t in texts} - reachable
         assert not lost, f"Runde {round_}"

@@ -356,6 +356,10 @@ class _Run:
     def _archive_path(self, src: Source, relpath: str) -> str:
         return f"{archive_dir(self.cfg.roots(src.cloud).archive, src.remote_path, self.now)}/{relpath}"
 
+    def _deleted_path(self, src: Source, relpath: str) -> str:
+        root = self.client.info.deleted or self.cfg.roots(src.cloud).archive
+        return f"{archive_dir(root, src.remote_path, self.now)}/{relpath}"
+
     def _add_version(self, src: Source, relpath: str, kind: str, size: int, sha1: str = "", modified: str = "",
                      archived: str | None = None) -> None:
         saved_at = self.db.uploaded_at(index_key(self.cfg, src), relpath) or modified
@@ -373,14 +377,14 @@ class _Run:
     # --- Gelöschtes
 
     def _delete(self, gone: _Gone) -> None:
-        target, archived = self._target(gone.src, gone.relpath), self._archive_path(gone.src, gone.relpath)
+        target, archived = self._target(gone.src, gone.relpath), self._deleted_path(gone.src, gone.relpath)
         key = index_key(self.cfg, gone.src)
         try:
             moved = _archive(self.client, target, archived.rsplit("/", 1)[0], self.log)
         except CloudError as exc:
             return self.fail(target, exc)
         if moved:
-            self._add_version(gone.src, gone.relpath, "deleted", gone.size)
+            self._add_version(gone.src, gone.relpath, "deleted", gone.size, archived=archived)
         self.db.remove_file(key, gone.relpath)
         self.result.deleted += 1
         self.log.info("Archiviert: %s", target)
@@ -496,9 +500,12 @@ class _Run:
     def _cleanup(self, src: Source) -> None:
         if src.keep_days == 0:
             return
+        for root in filter(None, (self.cfg.roots(src.cloud).archive, self.client.info.deleted)):
+            self._clean_folder(src, f"{root.rstrip('/')}/{src.remote_path.strip('/')}")
+
+    def _clean_folder(self, src: Source, folder: str) -> None:
         cutoff = self.now - timedelta(days=src.keep_days)
         try:
-            folder = f"{self.cfg.roots(src.cloud).archive.rstrip('/')}/{src.remote_path.strip('/')}"
             for node in self.client.nodes(folder):
                 try:
                     moment = datetime.strptime(node.name or "", ARCHIVE_FORMAT)

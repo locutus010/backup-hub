@@ -11,7 +11,9 @@ ein Backup in die Cloud. Der Nutzer hat den Entwurf am 2026-12-28 freigegeben, m
 ## Auf der Platte
 
 - `.backup-hub-platte.json`: Kennung, entsteht beim Einrichten. Nur an ihr erkennt Backup Hub die Platte, nie am Ordnernamen.
-- `backup-hub/aktuell/<job>/…`, `backup-hub/alte-versionen/<job>/<zeitpunkt>/…`, `backup-hub/.unfertig/` für angefangene Kopien.
+- `backup-hub/aktuell/<job>/…`, `backup-hub/.unfertig/` für angefangene Kopien.
+- `backup-hub/alte-versionen/<job>/<zeitpunkt>/…` für Geändertes, `backup-hub/geloeschte-versionen/<job>/<zeitpunkt>/…` für Gelöschtes
+  (getrennt seit 2026-12-30 auf Wunsch des Nutzers; vorher lag beides in `alte-versionen`, Älteres bleibt dort, bis es abläuft).
 
 ## Verhalten
 

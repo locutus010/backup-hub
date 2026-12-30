@@ -51,6 +51,7 @@ class CloudInfo:
     checksums: bool
     local: bool = False  # eine Platte am NAS: ohne Anmeldung, CLI und Papierkorb
     photos: bool = False  # gibt es eine Foto-Zeitleiste, die sich laden lässt?
+    deleted: str = ""  # eigener Ort für Gelöschtes, sonst liegt es mit in archive
 
     @property
     def short(self) -> str:
@@ -67,7 +68,8 @@ CLOUDS = {info.id: info for info in (
               folds_case=False, checksums=True, photos=True),
     CloudInfo("filen", "Filen", "", "/backup/nas", "/backup/archive", folds_case=True, checksums=False),
     # Ob Groß- und Kleinschreibung zählt, hängt vom Dateisystem ab. Der Client sieht nach, geprüft wird vorsichtig.
-    CloudInfo("disk", "Festplatte", "", "/backup-hub/aktuell", "/backup-hub/alte-versionen", folds_case=True, checksums=False, local=True),
+    CloudInfo("disk", "Festplatte", "", "/backup-hub/aktuell", "/backup-hub/alte-versionen", folds_case=True, checksums=False, local=True,
+              deleted="/backup-hub/geloeschte-versionen"),
 )}
 ONLINE = {name: info for name, info in CLOUDS.items() if not info.local}
 

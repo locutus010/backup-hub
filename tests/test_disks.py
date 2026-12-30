@@ -247,16 +247,18 @@ def test_client_stays_in_its_folder(client, path):
         client.ensure_folder(path)
 
 
-def test_only_old_versions_can_be_deleted(slot, client, tmp_path):
+@pytest.mark.parametrize("kept", ["alte-versionen", "geloeschte-versionen"])
+def test_only_old_versions_can_be_deleted(slot, client, tmp_path, kept):
+    old = f"/backup-hub/{kept}/docs/2026-12-28_03-00-00"
     client.upload(make(tmp_path / "q", "a", "a"), NOW)
-    client.upload(make(tmp_path / "q", "a", "alt"), OLD)
-    for path in (NOW, "/backup-hub", "/backup-hub/alte-versionen", "/backup-hub/alte-versionen/docs", f"{OLD}/../../../aktuell/docs"):
+    client.upload(make(tmp_path / "q", "a", "alt"), old)
+    for path in (NOW, "/backup-hub", f"/backup-hub/{kept}", f"/backup-hub/{kept}/docs", f"{old}/../../../aktuell/docs"):
         with pytest.raises(CloudError):
             client.trash(path)
-    client.trash(OLD)
+    client.trash(old)
     assert files(slot) == {"aktuell/docs/a": b"a"}
     with pytest.raises(NotFoundError):
-        client.nodes(OLD)
+        client.nodes(old)
 
 
 # --- Lesen

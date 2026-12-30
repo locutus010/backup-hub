@@ -68,7 +68,7 @@ config.py  schedule.py  db.py  diff.py
 ```
 
 `engine`, `syncer`, `photos`, `trees`, `browse` und `service` kennen nur `cloud.py`. Unterschiede der Anbieter stehen als Eigenschaft in
-`CloudInfo` (`folds_case`, `checksums`, `local`, `photos`), nie als Abfrage auf den Namen. In der Oberfläche nennen nur `cloud.js` und `connect.js` Anbieter.
+`CloudInfo` (`folds_case`, `checksums`, `local`, `photos`, `deleted`), nie als Abfrage auf den Namen. In der Oberfläche nennen nur `cloud.js` und `connect.js` Anbieter.
 
 Die Oberfläche (`web/static/`) ist HTML, CSS und JavaScript ohne Bausystem und ohne fremde Bibliotheken. Gestaltung: `specs/2026-12-25-oberflaeche-design.md`.
 Farbe trägt immer Bedeutung und steht nie allein. Farben und Abstände kommen aus den Variablen in `app.css`, hell und dunkel zugleich.
@@ -86,7 +86,7 @@ Gemeinsamer Zustand außerhalb des Codes:
 | Logs | `~/.local/state/backup-hub/logs/run-<ts>.log` | ein Log pro Lauf, die Oberfläche liest mit |
 
 Backup-Strategie ist **Mirror + eigene Versionen**: Vor dem Überschreiben wird die alte Fassung in der Cloud nach
-`<archive_root>/<cloud-ordner des jobs>/JJJJ-MM-TT_HH-MM-SS/<relpfad>` kopiert (bei Filen verschoben), Gelöschtes dorthin verschoben. Beides steht in
+`<archive_root>/<cloud-ordner des jobs>/JJJJ-MM-TT_HH-MM-SS/<relpfad>` kopiert (bei Filen verschoben), Gelöschtes dorthin verschoben (auf einer Platte nach `geloeschte-versionen`, `CloudInfo.deleted`). Beides steht in
 `versions`. Auf Protons eigene Revisionen ist kein Verlass: Die CLI kann sie weder auflisten noch laden. Uploads laufen in
 Gruppen (gleicher Ordner, höchstens 50 Dateien oder 256 MB); der Index wird **nach jeder Gruppe**
 aktualisiert, und nur mit Dateien, die der JSON-Bericht der CLI als erledigt ausweist — abgebrochene Läufe (Erstupload kann Tage dauern)

@@ -23,7 +23,7 @@ from backup_hub.cloud import CLOUDS, Cloud, CloudError, Node, NotFoundError, Tar
 MARKER = ".backup-hub-platte.json"
 HOME = "backup-hub"
 DRAFTS = ".unfertig"
-VERSIONS = CLOUDS["disk"].archive.rsplit("/", 1)[1]
+VERSIONS = {path.rsplit("/", 1)[1] for path in (CLOUDS["disk"].archive, CLOUDS["disk"].deleted)}
 IDENTITY = re.compile(r"[0-9a-f]{16}")
 BLOCK = 1024 * 1024
 RESERVE = 16 * BLOCK  # bleibt immer frei, für die Verwaltung des Dateisystems
@@ -426,7 +426,7 @@ class DiskClient(Cloud):
     def trash(self, path: str) -> None:
         """Löscht einen Ordner mit alten Versionen endgültig, sonst nichts."""
         place, parts = self._place(path, folder=True), path.strip("/").split("/")
-        if parts[1:2] != [VERSIONS] or len(parts) < 4:
+        if len(parts) < 4 or parts[1] not in VERSIONS:
             raise CloudError(f"Hier löscht Backup Hub nichts: {path}")
         with self._on_disk():
             shutil.rmtree(place)
