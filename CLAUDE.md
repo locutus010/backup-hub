@@ -150,6 +150,7 @@ Belegt in `docs/proton-cli-findings.md` (CLI 0.9.0, oberer Abschnitt ist maßgeb
 - `--help` funktioniert nur für vollständige Kommandos, nicht für Gruppen.
 
 - **`move` meldet Fehler nur im JSON, mit Exit 0.** Deshalb immer `-j` und `ok` prüfen.
+- **Ohne Vorschaubild kein Upload:** TIFF und unlesbare Bilder lehnt die CLI ab, `upload_many` lädt sie mit `-t` nach.
 - **Download macht aus `" \ : ? < > | *` im Namen `_`.** `download_many` stellt den Namen wieder her.
 - **Gleichnamige Fotos nie in einem `photo download`:** Die CLI überschreibt eins mit dem anderen und meldet trotzdem Erfolg.
 - Lokale Pfade mit `[ * ? {` sind Suchmuster; `literal_path` in `proton.py` maskiert sie.

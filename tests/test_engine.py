@@ -301,6 +301,22 @@ def test_upload_retries_then_reports_failure_and_catches_up(env):
     assert env.run(now=NOW + timedelta(days=1)).changed == 1
 
 
+def test_picture_without_possible_thumbnail_is_backed_up_like_any_other(env, caplog):
+    env.remote.patch(no_thumbnail=["bild.tif", "allein.tif"])
+    env.change("bild.tif", "eins")
+    (env.src / "tief").mkdir()
+    env.change("tief/allein.tif", "zwei")
+    result = env.run()
+    assert (result.status, result.new, result.failed) == ("ok", 4, 0)
+    env.change("bild.tif", "eins, bearbeitet")
+    result = env.run()
+    assert (result.status, result.changed, result.failed) == ("ok", 1, 0)
+    assert env.remote.files[f"{NAS}/bild.tif"][-1] == "eins, bearbeitet"
+    assert [v[-1] for path, v in env.remote.files.items() if "/archive/" in path] == ["eins"]
+    assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+    assert env.run().new == 0
+
+
 def test_network_loss_during_run_aborts_instead_of_trying_every_file(env, monkeypatch):
     sessions, uploads = iter([True]), []
 

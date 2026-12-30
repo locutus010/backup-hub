@@ -9,6 +9,7 @@ Anmeldung, dazu das am echten Konto getestete Skript `~/claude/proton-sync/proto
 |---|---|---|
 | Upload | `filesystem upload [-f STRATEGY] [-d STRATEGY] [-t] localPath... parentPath`. **`-c/--conflict-strategy` gibt es nicht mehr.** `-f`: `create-new-revision`, `rename`, `replace`, `skip`; `-d`: `merge`, `rename`, `replace`, `skip`. Ohne Strategie fragt die CLI nach. | Hilfe |
 | Upload gleicher Inhalt | wird automatisch übersprungen | Hilfe |
+| Vorschaubilder | Vor dem Upload erzeugt die CLI für Bilder (JPEG, PNG, GIF, BMP, TIFF, WebP) ein Vorschaubild. Scheitert das, lädt sie die Datei **gar nicht** hoch: `Failed to generate thumbnails (use --skip-thumbnails …)`. Unter Linux trifft das jede TIFF-Datei, dazu leere Dateien und solche ohne Bildinhalt. `upload_many` lädt genau diese mit `-t` nach. | Quelltext der CLI, am echten Konto mit eigenen Dateien getestet (2026-12-30) |
 | Download | `filesystem download [-f STRATEGY] [-d STRATEGY] path... localFolder`. `-f`: `rename`, `remove`, `skip`; `-d`: `merge`, `rename`, `remove`, `skip`. | Hilfe |
 | Ordner anlegen | `filesystem create-folder parentPath name`, immer nur eine Ebene | Hilfe |
 | Verschieben | `filesystem move sourcePath... targetParentPath`; alle Versionen einer Datei bleiben erhalten | Hilfe, Skript-Test |

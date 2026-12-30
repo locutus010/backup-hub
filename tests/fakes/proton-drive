@@ -9,6 +9,7 @@
  "trashed": {},                               # Papierkorb: Pfad -> Versionen
  "broken": [], "no_sha1": [], "refuse": [],   # Pfade: list scheitert / keine Prüfsumme / trash lehnt ab
  "refuse_copy": [],                           # Pfade: copy lehnt ab
+ "no_thumbnail": [],                          # Dateinamen: Vorschaubild scheitert, hochgeladen wird nur mit -t
  "raw_nodes": {"/my-files": [{...}]},         # zusätzliche Knoten in einer Liste
  "photos": {"KENNUNG": {"name", "text", "taken", "related": [], "hidden": false, "no_sha1": false, "garbled": 0}},
                                               # Zeitleiste; hidden = Video eines Live-Photos, garbled = so oft kommt Müll an
@@ -77,7 +78,7 @@ def main():
         arg = rest.pop(0)
         if arg == "-c" or arg in ("-f", "-d") and group != "photo":
             opts[arg] = rest.pop(0)
-        elif arg == "-j" or arg == "-d":
+        elif arg in ("-j", "-d", "-t"):
             opts[arg] = True
         elif arg.startswith("-"):
             die(f"Unknown option: {arg}")
@@ -199,6 +200,10 @@ def main():
             name = Path(src).name
             if f"{parent}/{name}" in folders:
                 failures.append({"name": name, "error": "ValidationError: You can only upload a new version to a file"})
+                continue
+            if name in state.get("no_thumbnail", []) and "-t" not in opts:
+                failures.append({"name": name, "error": "ValidationError: Failed to generate thumbnails (use --skip-thumbnails to upload "
+                                                        "without thumbnails): Image: format not supported on this machine"})
                 continue
             content = Path(src).read_text()
             versions = files.setdefault(f"{parent}/{name}", [])

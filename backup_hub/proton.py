@@ -26,6 +26,7 @@ RENAMED = re.compile(r'["\\:?<>|*\x00-\x1f]')  # macht die CLI beim Download zu 
 REPEATABLE = ("list", "info", "timeline", "download")
 # Mehr darf der Zugang zu den Fotos nicht aufrufen.
 READING = {("filesystem", "list"), ("filesystem", "info"), ("photo", "timeline"), ("photo", "download")}
+NO_THUMBNAIL = "--skip-thumbnails"  # dazu rät die CLI, wenn sie eine Bilddatei nicht lesen kann, etwa TIFF oder eine leere
 AUTH_HINTS = ("need to login", "not logged in", "unauthorized", "session expired")
 
 
@@ -224,7 +225,19 @@ class ProtonClient(_Cli, Cloud):
 
         Geht die Rechnung im Bericht der CLI nicht auf, gilt nichts als gesichert (CloudError).
         """
-        proc = self._exec("filesystem", "upload", "-j", "-f", "create-new-revision", "-d", "merge",
+        failed = self._upload(paths, remote_dir)
+        plain = [p for p in paths if NO_THUMBNAIL in failed.get(p.name, "")]
+        if plain:  # ohne Vorschaubild lädt die CLI die Datei sonst gar nicht hoch
+            for path in plain:
+                del failed[path.name]
+            try:
+                failed |= self._upload(plain, remote_dir, "-t")
+            except CloudError as exc:  # was der erste Aufruf geschafft hat, bleibt geschafft
+                failed |= {path.name: str(exc) for path in plain}
+        return failed
+
+    def _upload(self, paths: list[Path], remote_dir: str, *options: str) -> dict[str, str]:
+        proc = self._exec("filesystem", "upload", "-j", "-f", "create-new-revision", "-d", "merge", *options,
                           *map(literal_path, paths), remote_dir, timeout=TRANSFER_TIMEOUT)
         text = (proc.stderr or proc.stdout).strip()
         try:

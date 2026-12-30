@@ -101,6 +101,14 @@ def test_changes_travel_both_ways(env, remote):
     env.settled({"a.txt": "A2", "sub/b.txt": "B2"})
 
 
+def test_picture_without_possible_thumbnail_is_synced(env, remote):
+    remote.patch(no_thumbnail=["bild.tif"])
+    env.write("bild.tif", "eins")
+    assert env.run().uploaded == 1
+    assert env.cloud()["bild.tif"] == "eins"
+    env.settled()
+
+
 def test_deletions_travel_both_ways(env, remote):
     (env.nas / "a.txt").unlink()
     remote.drop(f"{C}/sub")

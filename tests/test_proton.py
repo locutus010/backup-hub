@@ -1,3 +1,4 @@
+import json
 import subprocess
 
 import pytest
@@ -87,6 +88,34 @@ def test_upload_many_reports_failures_by_name(remote, tmp_path):
     failed = ProtonClient().upload_many(paths, "/my-files")
     assert list(failed) == ["x"] and "only upload a new version" in failed["x"]
     assert remote.files == {"/my-files/a": ["a"], "/my-files/[b]": ["[b]"]}
+
+
+def test_file_without_possible_thumbnail_is_uploaded_without_one(remote, tmp_path):
+    remote.patch(no_thumbnail=["b.tif", "[c].tif"], calls=[])
+    paths = [tmp_path / name for name in ("a.jpg", "b.tif", "[c].tif")]
+    for path in paths:
+        path.write_text(path.name)
+    assert ProtonClient().upload_many(paths, "/my-files") == {}
+    assert remote.files == {f"/my-files/{path.name}": [path.name] for path in paths}
+    assert json.loads(remote.path.read_text())["calls"] == [["filesystem", "upload"]] * 2
+
+
+def test_missing_thumbnail_does_not_hide_other_failures(remote, tmp_path):
+    remote.patch(no_thumbnail=["b.tif"], folders=["/my-files", "/my-files/x"])
+    paths = [tmp_path / name for name in ("a", "b.tif", "x")]
+    for path in paths:
+        path.write_text(path.name)
+    failed = ProtonClient().upload_many(paths, "/my-files")
+    assert list(failed) == ["x"] and "only upload a new version" in failed["x"]
+    assert remote.files == {"/my-files/a": ["a"], "/my-files/b.tif": ["b.tif"]}
+
+
+def test_failed_second_try_keeps_what_was_already_uploaded(monkeypatch, tmp_path):
+    first = json.dumps({"transferredItems": 1, "skippedItems": 0, "failedItems": 1,
+                        "failures": [{"name": "b.tif", "error": "Failed to generate thumbnails (use --skip-thumbnails …)"}]})
+    answers = [subprocess.CompletedProcess([], 1, first, ""), subprocess.CompletedProcess([], 1, "", "fetch failed")]
+    monkeypatch.setattr(proton.subprocess, "run", lambda *a, **k: answers.pop(0))
+    assert ProtonClient().upload_many([tmp_path / "a", tmp_path / "b.tif"], "/my-files") == {"b.tif": "fetch failed"}
 
 
 @pytest.mark.parametrize("code, report", [
