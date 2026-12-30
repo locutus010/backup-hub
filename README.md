@@ -101,6 +101,10 @@ So wird daraus ein Stack:
 
 5. Den ersten Job anlegen, am besten mit einem kleinen Ordner, und im Menü „…" des Jobs mit „Nur prüfen" ansehen, was er tun würde.
 
+**Reihenfolge der Jobs:** Zieh einen Job am Griff links in seiner Zeile an die gewünschte Stelle, mit Escape brichst du ab. Ohne Maus geht das
+im Menü „…" mit „Nach oben" und „Nach unten". Neue Jobs kommen ans Ende. Sind mehrere Jobs derselben Art zur gleichen Zeit fällig, laufen sie auch in
+dieser Reihenfolge.
+
 ### Aktualisieren
 
 Einstellungen und Index liegen in `/config` und bleiben erhalten. In Unraid *Update Stack*, in Portainer *Update the stack* mit

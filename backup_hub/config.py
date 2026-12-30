@@ -152,10 +152,12 @@ class Config:
     sources: list[Source] = field(default_factory=list)
     sync: list[SyncPair] = field(default_factory=list)
     photos: list[PhotoJob] = field(default_factory=list)
+    order: list[str] = field(default_factory=list)  # Kennungen in der vom Nutzer gewählten Reihenfolge, leer = nie sortiert
 
     @property
     def jobs(self) -> list[Job]:
-        return [*self.sources, *self.sync, *self.photos]
+        place = {job_id: i for i, job_id in enumerate(self.order)}
+        return sorted([*self.sources, *self.sync, *self.photos], key=lambda job: place.get(job.id, len(self.order)))
 
     def of_kind(self, kind: str) -> list[Job]:
         return getattr(self, LISTS[kind])
@@ -191,6 +193,7 @@ def load(path: Path | None = None) -> Config:
         sources=[Source(**({"keep_days": keep_days} | s)) for s in data.get("sources", [])],
         sync=[SyncPair(**s) for s in data.get("sync", [])],
         photos=[PhotoJob(**p) for p in data.get("photos", [])],
+        order=list(general.get("order", [])),
     )
 
 
@@ -292,7 +295,7 @@ def save(cfg: Config, path: Path | None = None) -> None:
         "general": {
             "remote_root": cfg.remote_root,
             "archive_root": cfg.archive_root,
-        },
+        } | ({"order": [job.id for job in cfg.jobs]} if cfg.order else {}),
         "filen": {"remote_root": cfg.filen.backups, "archive_root": cfg.filen.archive},
         # Ohne weitere Ordner bleibt die Datei auch für ältere Versionen lesbar.
         "sources": [{k: v for k, v in asdict(s).items() if v or k not in ("folder", "more")} for s in cfg.sources],

@@ -294,6 +294,21 @@ def test_settings(web, nas):
     assert web("PUT", "/api/clouds/filen/settings", {"remote_root": "x", "archive_root": "/x/alt"})[0] == 400
 
 
+def test_order_of_jobs(web, nas):
+    first = web("POST", "/api/jobs", job(nas))[1]["id"]
+    second = web("POST", "/api/jobs", job(nas, name="Leer", local_path=str(nas / "leer"), remote_path="leer"))[1]["id"]
+    ids = lambda: [j["id"] for j in web("GET", "/api/status")[1]["jobs"]]
+    assert ids() == [first, second]
+    assert web("PUT", "/api/order", {"jobs": [second, first]})[0] == 200
+    assert ids() == [second, first]
+    # Eine alte Seite kennt neue Jobs nicht und nennt vielleicht gelöschte: Es geht nichts verloren.
+    assert web("PUT", "/api/order", {"jobs": ["0123abcd", first, first]})[0] == 200
+    assert ids() == [first, second]
+    for bad in (None, "x", [1], [[first]]):
+        assert web("PUT", "/api/order", {"jobs": bad})[0] == 400
+    assert ids() == [first, second]
+
+
 def test_password_change(web):
     assert web("POST", "/api/password", {"old": "falsches Passwort", "new": "neues langes Passwort"})[0] == 400
     assert web("POST", "/api/password", {"old": PW, "new": "kurz"})[0] == 400

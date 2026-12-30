@@ -353,6 +353,13 @@ class Service:
             with closing(open_db()) as db:
                 db.drop_job(job_id)
 
+    def sort_jobs(self, ids: list[str]) -> None:
+        """Merkt sich die Reihenfolge. Sie gilt für die Anzeige und für Jobs, die zur gleichen Zeit fällig sind."""
+        with self._cond:
+            cfg = load_config()
+            cfg.order = list(dict.fromkeys(ids))
+            config.save(cfg)
+
     def update_settings(self, cloud: str, backups: str, archive: str) -> None:
         with self._cond:
             cfg = load_config()

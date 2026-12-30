@@ -1,6 +1,7 @@
 // Übersicht: Zustand in einem Satz, je Job eine Zeile mit den letzten Tagen, dem letzten und dem nächsten Lauf.
 import { setupBox } from "./cloud.js";
 import { jobForm } from "./form.js";
+import { drag } from "./sort.js";
 import { action, api, cloudPath, count, h, icon, nasFolders, onDisk, outcome, target, upper, when } from "./ui.js";
 
 const names = (jobs) => new Intl.ListFormat("de-DE").format(jobs.map((job) => job.name));
@@ -57,6 +58,7 @@ export function jobsView(main, { refresh }) {
   let settings = null;
   let known = "";
   let editing = null;  // "neu" oder Kennung des Jobs
+  let sorting = false;  // von der Bewegung einer Zeile bis zur gespeicherten Reihenfolge
   const boxes = new Map();  // Anbieter, die gerade nicht verbunden sind
   let alerts = "";
   const lists = new Map();  // geladene Löschlisten je Lauf
@@ -67,10 +69,11 @@ export function jobsView(main, { refresh }) {
   const add = h("button", { type: "button", class: "main", hidden: true, onclick: () => edit("neu") }, icon("add"), "Job anlegen");
   const alert = h("div");
   const formSlot = h("div", { class: "new-job" });
+  const said = h("p", { class: "sr", role: "status" });
   const list = h("ul", { class: "jobs" });
   const table = h("div", { class: "table" }, h("div", { class: "job labels", "aria-hidden": "true" }, h("span", {}, "Job"), h("span", {}, "Letzte 14 Tage"),
     h("span", {}, "Letzter Lauf"), h("span", {}, "Nächster Lauf"), h("span")), list);
-  main.replaceChildren(h("div", { class: "spread lead" }, h("div", { "aria-live": "polite" }, title, subtitle), add), alert, formSlot, table);
+  main.replaceChildren(h("div", { class: "spread lead" }, h("div", { "aria-live": "polite" }, title, subtitle), add), alert, formSlot, table, said);
 
   let status = null;
   const redraw = () => { known = ""; if (status) update(status); };
@@ -124,6 +127,40 @@ export function jobsView(main, { refresh }) {
         }, (text) => { problems.set(job.id, text); redraw(); }, { "data-key": `${job.id}-liste` })]);
   };
 
+  const reorder = async (ids, moved) => {
+    sorting = true;
+    alert.querySelector(".unsorted")?.remove();
+    try {
+      await api("PUT", "/api/order", { jobs: ids });
+      const place = (job) => (ids.includes(job.id) ? ids.indexOf(job.id) : ids.length);
+      status = { ...status, jobs: status.jobs.toSorted((a, b) => place(a) - place(b)) };
+      said.textContent = `${moved.name} steht jetzt an Stelle ${place(moved) + 1} von ${status.jobs.length}.`;
+    } catch (error) {
+      alert.append(h("p", { class: "note error banner unsorted", role: "alert" }, `Die Reihenfolge wurde nicht gespeichert: ${error.message}`));
+    }
+    sorting = false;
+    redraw();  // nach einem Fehler steht damit wieder die alte da
+    refresh();
+  };
+
+  const step = (job, by) => {
+    if (sorting) return;
+    const ids = status.jobs.map((j) => j.id);
+    const at = ids.indexOf(job.id);
+    ids.splice(at + by, 0, ...ids.splice(at, 1));
+    reorder(ids, job);
+  };
+
+  // Der Griff ist für Maus und Finger, mit der Tastatur geht dasselbe über das Menü.
+  const grip = (job) => h("span", { class: "grip", "aria-hidden": "true", title: "Ziehen, um die Reihenfolge zu ändern", onpointerdown: (event) => {
+    if (sorting || event.button || !event.isPrimary) return;
+    sorting = true;
+    drag(event, event.currentTarget.closest("li"), (moved) => {
+      if (moved) reorder([...list.children].map((row) => row.dataset.job), job);
+      else sorting = false;
+    });
+  } }, icon("grip"));
+
   // Alles, was man selten braucht. Solange es offen ist, wird die Liste nicht neu gezeichnet.
   const menu = (job, idle) => {
     const id = `menue-${job.id}`;
@@ -131,7 +168,9 @@ export function jobsView(main, { refresh }) {
       idle && job.present && !job.blocked_run && send(job, "Nur prüfen", "check"),
       idle && h("button", { type: "button", "data-key": `${job.id}-edit`, onclick: () => edit(job.id) }, "Bearbeiten"),
       job.kind !== "photos" && h("a", { class: "button", href: `#/dateien/${job.id}` }, "Dateien ansehen"),
-      h("a", { class: "button", href: `#/laeufe/${job.id}` }, "Verlauf ansehen"));
+      h("a", { class: "button", href: `#/laeufe/${job.id}` }, "Verlauf ansehen"),
+      job !== status.jobs[0] && h("button", { type: "button", "data-key": `${job.id}-hoch`, onclick: () => step(job, -1) }, "Nach oben"),
+      job !== status.jobs.at(-1) && h("button", { type: "button", "data-key": `${job.id}-runter`, onclick: () => step(job, 1) }, "Nach unten"));
     const button = h("button", { type: "button", class: "icon", popovertarget: id, "aria-label": `Mehr zu ${job.name}`, "data-key": `${job.id}-mehr` }, icon("more"));
     box.addEventListener("toggle", (event) => {
       if (event.newState !== "open") {
@@ -187,6 +226,7 @@ export function jobsView(main, { refresh }) {
         busy && progress.current && h("span", { class: "file-now soft small", title: progress.current }, progress.current)));
     }
     return h("li", { "data-job": job.id, class: job.paused ? "paused" : "" },
+      status.jobs.length > 1 && grip(job),
       h("div", { class: "job" },
         h("div", { class: "who" }, h("h2", { class: "break" }, job.name),
           h("p", { class: "path small", title: `${folders.join(", ")} ${photos ? "←" : backup ? "→" : "↔"} ${cloud}` }, h("span", { class: "soft break" }, folders[0]),
@@ -242,14 +282,13 @@ export function jobsView(main, { refresh }) {
     formSlot.firstElementChild?.showDisks(now.disks);
     warn(now);
     if (editing && editing !== "neu") return;  // ein offenes Formular nie unter den Fingern austauschen
-    if (list.querySelector(":popover-open")) return;  // ein offenes Menü auch nicht
+    if (sorting || list.querySelector(":popover-open")) return;  // ein offenes Menü oder eine gezogene Zeile auch nicht
     const text = JSON.stringify([now.jobs, settings, [...problems], [...lists.keys()]]);
     if (text === known) return;
     known = text;
     const focus = document.activeElement?.dataset?.key;
-    // Was auf dich wartet, steht oben.
-    const rank = (job) => (job.blocked_run ? 0 : job.problem ? 1 : 2);
-    list.replaceChildren(...now.jobs.toSorted((a, b) => rank(a) - rank(b)).map(card));
+    table.classList.toggle("sortable", now.jobs.length > 1);
+    list.replaceChildren(...now.jobs.map(card));
     if (focus) {  // den Knopf gibt es im neuen Zustand vielleicht nicht mehr, das Menü des Jobs schon
       const at = (key) => list.querySelector(`[data-key="${CSS.escape(key)}"]`);
       (at(focus) ?? at(`${focus.slice(0, focus.lastIndexOf("-"))}-mehr`))?.focus();

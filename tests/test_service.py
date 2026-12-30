@@ -183,6 +183,38 @@ def test_two_backups_run_one_after_another(env):
     assert env.names() == ["a", "b"] and env.runner.most == 1
 
 
+def test_own_order_holds_for_display_and_for_jobs_due_together(env):
+    env.save(sources=[Source(n, f"/{n}", n, schedule="daily 03:00", id=n) for n in "abc"])
+    env.tick()
+    env.service.sort_jobs(["c", "a", "b"])
+    assert [j["id"] for j in env.service.status()["jobs"]] == ["c", "a", "b"]
+    env.tick(days=1)
+    assert env.names() == ["c", "a", "b"]
+
+
+def test_order_survives_adding_changing_and_deleting(env):
+    ids = lambda: [j["id"] for j in env.service.status()["jobs"]]
+    env.service.sort_jobs(["s", "b", "a"])
+    new = env.service.add_job(Source("neu", "/n", "neu"))
+    late = env.service.add_job(SyncPair("spät", "/t", "/my-files/T"))
+    last = env.service.add_job(Source("noch einer", "/o", "o"))
+    assert ids() == ["s", "b", "a", new.id, late.id, last.id]  # neue kommen ans Ende, gleich welcher Art
+    env.service.update_job(Source("b anders", "/y", "b", id="b"))
+    env.service.delete_job("a")
+    assert ids() == ["s", "b", new.id, late.id, last.id]
+
+
+def test_jobs_can_be_sorted_while_one_is_running(env):
+    env.runner.gates["b"] = threading.Event()
+    env.service.run_job("b")
+    wait(lambda: env.job("b")["state"] == "running")
+    env.service.sort_jobs(["b", "s", "a"])
+    assert env.job("b")["state"] == "running"
+    env.runner.gates["b"].set()
+    env.idle()
+    assert [j["id"] for j in env.service.status()["jobs"]] == ["b", "s", "a"]
+
+
 def test_job_cannot_be_queued_twice(env):
     env.runner.gates = {"a": threading.Event()}
     env.service.run_job("a")

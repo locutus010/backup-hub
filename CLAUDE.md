@@ -72,7 +72,8 @@ config.py  schedule.py  db.py  diff.py
 
 Die Oberfläche (`web/static/`) ist HTML, CSS und JavaScript ohne Bausystem und ohne fremde Bibliotheken. Gestaltung: `specs/2026-12-25-oberflaeche-design.md`.
 Farbe trägt immer Bedeutung und steht nie allein. Farben und Abstände kommen aus den Variablen in `app.css`, hell und dunkel zugleich.
-Solange ein Menü oder ein Formular offen ist, zeichnet `jobs.js` die Liste nicht neu.
+Solange ein Menü oder ein Formular offen ist oder eine Zeile gezogen wird (`sort.js`), zeichnet `jobs.js` die Liste nicht neu. Die Reihenfolge der Jobs
+bestimmt allein der Nutzer (`Config.order`).
 
 Gemeinsamer Zustand außerhalb des Codes:
 

@@ -121,6 +121,20 @@ def test_jobs_roundtrip_with_ids():
     assert [config.kind(j) for j in loaded.jobs] == ["backup", "sync"]
 
 
+def test_own_order_of_jobs_mixes_kinds_and_survives():
+    cfg = Config(sources=[Source("a", "/x", "a", id="a"), Source("b", "/y", "b", id="b")],
+                 sync=[SyncPair("s", "/s", "/my-files/S", id="s")], order=["s", "weg", "b"])
+    assert [j.id for j in cfg.jobs] == ["s", "b", "a"]  # unbekannte zählen nicht, nicht genannte kommen ans Ende
+    config.save(cfg)
+    assert config.load().order == ["s", "b", "a"]
+    assert [j.id for j in config.load().jobs] == ["s", "b", "a"]
+
+
+def test_order_is_only_stored_once_chosen():
+    config.save(Config(sources=[Source("a", "/x", "a")]))
+    assert "order" not in config.config_path().read_text()
+
+
 @pytest.mark.parametrize("cfg, text", [
     (Config(sources=[Source("a", "/x", "a", id="1")], sync=[SyncPair("s", "/s", "/my-files/S", id="1")]), "Kennung"),
     (Config(sources=[Source("a", "/x", "a", schedule="täglich")]), "Zeitplan"),

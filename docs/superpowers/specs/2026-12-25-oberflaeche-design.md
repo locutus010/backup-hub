@@ -10,7 +10,9 @@ Seitenleiste mit kompakter Jobliste (gewählt).
 
 - **Rahmen:** Seitenleiste mit Bereichen und Stand der Verbindungen. Auf dem Telefon Navigation unten, Verbindungen oben rechts.
 - **Jobliste:** je Job eine Zeile mit Name und Strecke, den letzten 14 Tagen, letztem und nächstem Lauf. Sichtbar ist nur „Starten" oder „Anhalten",
-  alles Weitere im Menü. Was auf den Nutzer wartet, steht oben und zeigt seine Meldung darunter.
+  alles Weitere im Menü. Was auf den Nutzer wartet, nennt die Überschrift, und die Meldung steht unter dem Job.
+- **Reihenfolge (2026-12-30):** Der Nutzer ordnet die Jobs selbst, am Griff oder im Menü. Deshalb rücken Jobs mit Problemen nicht mehr nach oben,
+  die Liste springt nie von allein. Gespeichert als `order` unter `[general]`, erst nach dem ersten Umordnen. Sie gilt auch für gleichzeitig fällige Jobs.
 - **Die letzten 14 Tage** kommen vom Server (`days` je Job in `/api/status`). Ein Tag gilt so, wie sein letzter Lauf endete. Lief davor etwas
   schief, ist er höchstens „mit Hinweisen". Höhe und Farbe sagen dasselbe, dazu ein Satz für Vorleseprogramme.
 - **Läufe** stehen nach Tagen gruppiert, mit Uhrzeit, Symbol und Dauer.

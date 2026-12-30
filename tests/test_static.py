@@ -67,5 +67,11 @@ def test_only_the_connection_pages_name_a_provider(path):
     assert not re.search(r"Proton|Filen|my-files|/api/settings.*root", path.read_text())
 
 
+def test_order_can_be_changed_without_dragging():
+    """Der Griff ist nur für Maus und Finger, Tastatur und Vorleseprogramme brauchen das Menü."""
+    script = text("jobs.js")
+    assert '"Nach oben"' in script and '"Nach unten"' in script and 'role: "status"' in script
+
+
 def test_login_fields_are_not_remembered():
     assert text("connect.js").count('autocomplete: "off"') == 3

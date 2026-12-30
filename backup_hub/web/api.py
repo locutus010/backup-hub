@@ -232,6 +232,15 @@ def delete_job(r: Request):
     return {}
 
 
+@route("PUT", "/api/order")
+def sort_jobs(r: Request):
+    ids = r._typed("jobs", list)
+    if not all(isinstance(job_id, str) for job_id in ids):
+        raise ApiError(400, "Angabe fehlt oder ist ungültig: jobs")
+    r.app.service.sort_jobs(ids)
+    return {}
+
+
 @route("POST", "/api/jobs/<id>/run")
 def run_job(r: Request):
     approved = r._typed("approved_run", int) if "approved_run" in r.body else None
